@@ -2,7 +2,9 @@
 # Runs the boot script of the layer that layer.sh applies, in the background.
 # Claude Code starts both SessionStart entries together, so this waits for the
 # run's applied.json first. A boot script runs once per machine and version.
-# A failure exits 2, which wakes Claude with the notice on stderr.
+# A failure exits 2, which wakes Claude with a fixed notice on stderr. The
+# notice names the log and never quotes it, so the script's output (which can
+# hold anything it fetched) reaches Claude only when Claude reads the log.
 
 [ "${CLOUD_LAYERS:-}" = 1 ] && [ -n "${CLOUD_ARTIFACTS_URL:-}" ] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -86,9 +88,6 @@ else
   problem="failed with exit code $exit_code"
 fi
 
-{
-  printf 'cloud-layers: the boot script of %s %s %s after %s seconds. The rest of the layer applied. The last lines of %s:\n\n' \
-    "$package" "$version" "$problem" "$seconds" "$log_file"
-  tail -n 20 "$log_file"
-} >&2
+printf 'cloud-layers: the boot script of %s %s %s after %s seconds. The rest of the layer applied. Its output is in %s.\n' \
+  "$package" "$version" "$problem" "$seconds" "$log_file" >&2
 exit 2
