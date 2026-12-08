@@ -993,9 +993,6 @@ function resolveChange(change: JsonObject, context: ChangeContext): PageChange {
   };
 }
 
-/** A repository's web address, its host, owner and name, and the number in a pull request link. */
-const PULL_REQUEST_LINK = /^(https?:\/\/([^/]+\/[^/]+\/[^/]+))\/pull\/(\d+)/;
-
 /** A repository a link of the round names. */
 interface Repository {
   /** Its web address, as the first link to it writes it. */
@@ -1007,31 +1004,55 @@ interface Repository {
 /** The repositories of a round, each under its host, owner and name in lower case. */
 type Repositories = ReadonlyMap<string, Repository>;
 
-/** A link's scheme and its letter case name the same repository. */
-function repositoryIn(url: string): { id: string; home: string } | null {
-  const [, home, path] = PULL_REQUEST_LINK.exec(url) ?? [];
+/**
+ * The repository and the number in a pull request link. The link's
+ * scheme, its default port and its letter case name the same repository.
+ */
+function pullRequestLink(
+  link: string,
+): { id: string; home: string; number: string } | null {
+  if (!URL.canParse(link)) {
+    return null;
+  }
 
-  return home !== undefined && path !== undefined
-    ? { id: path.toLowerCase(), home }
-    : null;
+  const url = new URL(link);
+  const [, owner, name, kind, number] = url.pathname.split("/");
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    !owner ||
+    !name ||
+    kind !== "pull" ||
+    number === undefined ||
+    !/^\d+$/.test(number)
+  ) {
+    return null;
+  }
+
+  const path = `${url.host}/${owner}/${name}`;
+
+  return { id: path.toLowerCase(), home: `${url.protocol}//${path}`, number };
 }
 
+const listIn = (value: unknown): unknown[] =>
+  Array.isArray(value) ? value : [];
+const recordsIn = (value: unknown): JsonObject[] =>
+  listIn(value).filter(isRecord);
+
 /**
- * Every pull request link in the round's data, read before the data
- * is checked, so each repository has its name when a card is built.
+ * The thread and finding links of a round, read before the data is
+ * checked, so each repository has its name when a card is built. Text
+ * that only holds a link, such as a cost row, names no repository.
  */
-function pullRequestLinks(value: unknown): string[] {
-  if (typeof value === "string") {
-    return PULL_REQUEST_LINK.test(value) ? [value] : [];
-  }
+function evidenceLinks(data: JsonObject): string[] {
+  const quotes = recordsIn(data.changes).flatMap((change) =>
+    isRecord(change.caught) ? recordsIn(change.caught.quotes) : [],
+  );
 
-  if (Array.isArray(value)) {
-    const items: unknown[] = value;
-
-    return items.flatMap(pullRequestLinks);
-  }
-
-  return isRecord(value) ? Object.values(value).flatMap(pullRequestLinks) : [];
+  return [
+    ...quotes.map((quoted) => quoted.url),
+    ...recordsIn(data.notNow).flatMap((item) => listIn(item.threads)),
+    ...recordsIn(data.none).map((row) => row.url),
+  ].filter((link) => typeof link === "string");
 }
 
 /** The last parts of a repository's address: its name, then its owner, then its host. */
@@ -1046,7 +1067,7 @@ const ending = (address: string, parts: number): string =>
 function roundRepositories(links: readonly string[]): Repositories {
   const homes = new Map<string, string>();
   for (const link of links) {
-    const repository = repositoryIn(link);
+    const repository = pullRequestLink(link);
     if (repository !== null && !homes.has(repository.id)) {
       homes.set(repository.id, repository.home);
     }
@@ -1089,11 +1110,11 @@ function pullRequestIn(
   url: string,
   repositories: Repositories,
 ): { repo: string; reference: string } | null {
-  const repo = repositories.get(repositoryIn(url)?.id ?? "")?.name;
-  const number = PULL_REQUEST_LINK.exec(url)?.[3];
+  const link = pullRequestLink(url);
+  const repo = repositories.get(link?.id ?? "")?.name;
 
-  return repo !== undefined && number !== undefined
-    ? { repo, reference: `${repo}#${number}` }
+  return link !== null && repo !== undefined
+    ? { repo, reference: `${repo}#${link.number}` }
     : null;
 }
 
@@ -1180,7 +1201,10 @@ function ensureLinesLandInOneRepo(changes: readonly PageChange[]): void {
   const [first, ...rest] = changes.filter(
     (change) => change.edits.length > 0 && change.repo,
   );
-  const other = rest.find((change) => change.repo !== first?.repo);
+  // A repository no thread links keeps the letter case its card gave it.
+  const landsIn = (change: PageChange | undefined) =>
+    change?.repo?.toLowerCase();
+  const other = rest.find((change) => landsIn(change) !== landsIn(first));
   ensure(
     other === undefined,
     `Candidates '${first?.id ?? ""}' and '${other?.id ?? ""}' write CLAUDE.md lines in ${first?.repo ?? ""} and ${other?.repo ?? ""}, and a round reads its files from one repository, "run.root". Keep one repository's lines in this round, and give the other a round of its own.`,
@@ -2111,11 +2135,7 @@ export async function build(
   );
   const groups = resolveGroups(listOfObjects(data.groups, "groups"));
   const repositories: Repositories =
-    skill === "guard"
-      ? roundRepositories(
-          pullRequestLinks([data.changes, data.notNow, data.none]),
-        )
-      : new Map();
+    skill === "guard" ? roundRepositories(evidenceLinks(data)) : new Map();
   const changes = resolveChanges(
     listOfObjects(data.changes, "changes"),
     skill,

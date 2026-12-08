@@ -1134,12 +1134,10 @@ function message() {
 /* A row of the answers sheet, with a Change button when it can jump back. */
 const row = (label: string, body: string, jump: string | null) =>
   `<div><dt>${label}</dt><dd>${body}</dd>${jump ? `<button type="button" data-jump="${esc(jump)}">Change</button>` : "<span></span>"}</div>`;
-/* One rule can hold a card in each repository, so a round over several
-   names the repository next to each title on the sheet. */
-const SEVERAL_REPOS =
-  new Set([...changes, ...notNow].flatMap((c) => c.repo ?? [])).size > 1;
+/* One rule can hold a card in each repository, so the sheet names the
+   repository next to each title, as the cards do. */
 const titled = (c: { title: string; repo?: string | null }) =>
-  `${SEVERAL_REPOS ? `${repoHtml(c.repo)} ` : ""}${prose(c.title)}`;
+  `${c.repo ? `${repoHtml(c.repo)} ` : ""}${prose(c.title)}`;
 const names = (list: Change[]) => list.map(titled).join("; ");
 const first = (list: Change[]) => must(list[0], "change").id;
 /* Every note and new wording in full, so the sheet (or a screenshot of it) shows
@@ -1527,14 +1525,21 @@ const KEYS: Record<string, Decision> = {
   s: "skip",
   l: "later",
 };
-/* Keeps a chip's popover inside the window and above the dock. */
+/* Keeps a chip's popover inside the window and clear of the dock. It opens
+   under its chip, or over it when it fits under no more and has more room
+   there, and scrolls when neither side holds all of it. */
 function fitTip(e: Event) {
-  const tip =
-    e.target instanceof Element
-      ? e.target.closest("li.has-tip")?.querySelector<HTMLElement>(".tip")
-      : null;
-  if (!tip) return;
+  const holder =
+    e.target instanceof Element ? e.target.closest("li.has-tip") : null;
+  const tip = holder?.querySelector<HTMLElement>(".tip");
+  if (!holder || !tip) return;
+  // A move inside the chip changes no room, and a new fit would scroll
+  // the popover back to its top.
+  const from =
+    e instanceof MouseEvent || e instanceof FocusEvent ? e.relatedTarget : null;
+  if (from instanceof Node && holder.contains(from)) return;
   tip.style.setProperty("--shift", "0px");
+  tip.style.removeProperty("--room");
   tip.classList.remove("up");
   const box = tip.getBoundingClientRect();
   const over = box.right - (document.documentElement.clientWidth - 12);
@@ -1544,8 +1549,11 @@ function fitTip(e: Event) {
   const floor = dock.hidden
     ? window.innerHeight
     : dock.getBoundingClientRect().top;
-  const above = tip.parentElement?.getBoundingClientRect().top ?? 0;
-  tip.classList.toggle("up", box.bottom > floor && above >= box.height);
+  const below = floor - box.top;
+  const above = holder.getBoundingClientRect().top;
+  const up = box.height > below && above > below;
+  tip.classList.toggle("up", up);
+  tip.style.setProperty("--room", `${Math.max((up ? above : below) - 8, 0)}px`);
 }
 document.addEventListener("mouseover", fitTip);
 document.addEventListener("focusin", fitTip);

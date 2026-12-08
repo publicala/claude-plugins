@@ -1556,11 +1556,40 @@ describe("guard build", () => {
     ]);
   });
 
-  test("reads a full name, another scheme and another letter case as the same repository", async () => {
+  test("takes a round's repositories from its thread and finding links alone", async () => {
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).cost.overlap =
+      "https://github.com/acme/shop/pull/4 edits `InvoicePdf.php`. Merge this one after it.";
+
+    expect((await build(data, EXAMPLE)).run.repos).toEqual([
+      "https://github.com/acme/books",
+    ]);
+  });
+
+  test("takes CLAUDE.md lines in two letter cases of one repository", async () => {
+    const data = await guardData();
+    changeIn(data.changes, USERS).repo = "other/shop";
+    // A round holds five calls, so the second candidate takes a place.
+    data.changes.splice(data.changes.indexOf(changeIn(data.changes, NOW)), 1, {
+      ...structuredClone(changeIn(data.changes, USERS)),
+      id: "user-created-twice",
+      repo: "Other/Shop",
+    });
+
+    const page = await build(data, EXAMPLE);
+
+    expect(
+      page.changes.flatMap((change) =>
+        change.edits.length > 0 ? [change.repo] : [],
+      ),
+    ).toEqual(["Other/Shop", "other/shop"]);
+  });
+
+  test("reads a full name, another scheme, a default port and another letter case as the same repository", async () => {
     const data = await guardData();
     changeIn(data.changes, TOTAL).repo = "acme/books";
     firstQuote(changeIn(data.changes, NOW)).url =
-      "http://GitHub.com/Acme/Books/pull/57#discussion_r2011655";
+      "HTTP://GitHub.com:80/Acme/Books/pull/57#discussion_r2011655";
     const page = await build(data, EXAMPLE);
 
     expect(page.changes.map((change) => change.repo)).toEqual([
@@ -3247,6 +3276,43 @@ describe("guard page", () => {
     await window.happyDOM.close();
   });
 
+  test("fits a chip's popover when the pointer enters the chip, and keeps it on a move inside", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const tip = document.querySelector(`#card-${TOTAL} .strip li.recurs .tip`);
+    const [term, meaning] = Array.from(tip?.querySelectorAll("dt, dd") ?? []);
+
+    if (!tip || !term || !meaning) {
+      throw new Error("The recurrence chip holds no popover.");
+    }
+
+    const room = () =>
+      /--room:\s*([^;]+)/.exec(tip.getAttribute("style") ?? "")?.[1];
+    const moveOnto = (target: typeof term, from: typeof term) =>
+      target.dispatchEvent(
+        new window.MouseEvent("mouseover", {
+          bubbles: true,
+          relatedTarget: from,
+        }),
+      );
+
+    moveOnto(term, document.body);
+    const fitted = room();
+    expect(fitted).toBeDefined();
+
+    // A fit takes the room off before it measures, so a scrolled popover
+    // would jump back to its top.
+    tip.setAttribute("style", "--room: 40px");
+    moveOnto(meaning, term);
+    expect(room()).toBe("40px");
+
+    moveOnto(term, document.body);
+    expect(room()).toBe(fitted);
+    expect(errors).toEqual([]);
+    await window.happyDOM.close();
+  });
+
   test("marks what differs between the wrong code and the code to write", async () => {
     const { window, document, errors } = await openPage(
       await build(await guardData(), EXAMPLE),
@@ -3340,11 +3406,16 @@ describe("guard page", () => {
     expect(document.querySelector(".answers")?.textContent).toContain(
       "Build 4",
     );
-    expect(document.querySelector(".answers .g-repo")).toBeNull();
+    // Three cards and the one pulled back to build, one later, one skipped.
+    expect(
+      Array.from(document.querySelectorAll(".answers .g-repo")).map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["books", "books", "books", "books", "books", "books"]);
     await window.happyDOM.close();
   });
 
-  test("names each repository on the sheet of a round over two", async () => {
+  test("names each card's repository on the sheet", async () => {
     const data = await guardData();
     changeIn(data.changes, TOTAL).repo = "shop";
     const { window, document, errors } = await openPage(
