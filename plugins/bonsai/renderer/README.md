@@ -208,8 +208,9 @@ The build refuses, in a guard run:
 - A candidate or not-now title over 60 characters, or a `case` over 110
 - A `repo` that is not text or that two repositories of the round answer to, a candidate or not-now candidate whose thread links name two repositories and no `repo`, or a card that names no repository in a round whose links cover several
 - CLAUDE.md candidates in two repositories: a round reads its files from `run.root`, so the lines of a second repository take a round of their own
-- A `why` without `verdict` or `text`, a `verdict` that is not one sentence of 140 characters at most, a `text` under two sentences, a number above 1 in any of them that a cost row holds, a `recurs` other than the four, or `seen-again` on a `caught.count` of 1
-- A close call without `why.for` and `why.against` or with a `why.verdict`, a side that is not one sentence of 110 characters at most, or a side on a candidate that is no close call
+- A `why` without `text`, a `text` under two sentences, a number above 1 in the why that a cost row holds, a `recurs` other than the four, or `seen-again` on a `caught.count` of 1
+- A close call without `why.for` and `why.against`, with a side that is not one sentence of 110 characters at most, or with a `why.verdict`
+- Any other candidate without `why.verdict`, with a `verdict` that is not one sentence of 140 characters at most, or with `why.for` or `why.against`
 - A `rung` that is not a whole number from 1 to 8, or a rung that lacks what the table above requires
 - A `tool` that names a rung ("Static analysis"), a check without `runs`, or a CLAUDE.md line with `runs`
 - A check (rungs 1 to 7) that carries `edits` or lacks `tradeoff.forbids` or `tradeoff.breaks`, a CLAUDE.md line without `edits`, or a CLAUDE.md line with a `message` or a `tradeoff`

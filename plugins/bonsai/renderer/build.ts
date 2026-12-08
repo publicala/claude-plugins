@@ -1346,14 +1346,16 @@ function resolveMistake(owner: string, value: unknown): JsonObject {
   };
 }
 
-const whyNeeds = (owner: string): string =>
-  `${owner} needs "why": { "recurs", "verdict", "text" }. The verdict says in one sentence what the recommendation rests on, and the text why a fresh session writes the mistake again.`;
-
 const STANCE_HOLDS = {
   verdict: "what the recommendation rests on",
   for: "what building it buys",
   against: "what makes it doubtful",
 } as const;
+
+const whyNeeds = (owner: string, closeCall: boolean): string =>
+  closeCall
+    ? `${owner} needs "why": { "recurs", "for", "against", "text" }. A close call says in one sentence each ${STANCE_HOLDS.for} and ${STANCE_HOLDS.against}, and the text why a fresh session writes the mistake again.`
+    : `${owner} needs "why": { "recurs", "verdict", "text" }. The verdict says in one sentence ${STANCE_HOLDS.verdict}, and the text why a fresh session writes the mistake again.`;
 
 /** A stance reads open on the card, so each part is one short sentence. */
 function ensureOneSentence(
@@ -1398,7 +1400,7 @@ function resolveStance(
     why.for === undefined && why.against === undefined,
     `${owner} carries "why.for" or "why.against", which hold the two sides of a close call. Say ${STANCE_HOLDS.verdict} in "why.verdict".`,
   );
-  ensure(isFilledString(why.verdict), whyNeeds(owner));
+  ensure(isFilledString(why.verdict), whyNeeds(owner, closeCall));
   ensureOneSentence(owner, "verdict", why.verdict, MAX_VERDICT_LENGTH);
 
   return { verdict: why.verdict, for: null, against: null };
@@ -1410,7 +1412,10 @@ function resolveWhy(
   threads: number,
   closeCall: boolean,
 ): PageWhy {
-  ensure(isRecord(value) && isFilledString(value.text), whyNeeds(owner));
+  ensure(
+    isRecord(value) && isFilledString(value.text),
+    whyNeeds(owner, closeCall),
+  );
 
   const stance = resolveStance(owner, value, closeCall);
   ensure(

@@ -1903,6 +1903,13 @@ describe("guard build refuses data that would mislead", () => {
       `Candidate '${TOTAL}' has a "why.verdict" of 167 characters.`,
     ],
     [
+      "a close call without a why",
+      (data) => {
+        delete changeIn(data.changes, STATUS).why;
+      },
+      `Candidate '${STATUS}' needs "why": { "recurs", "for", "against", "text" }. A close call says in one sentence each what building it buys and what makes it doubtful, and the text why a fresh session writes the mistake again.`,
+    ],
+    [
       "a close call with one side",
       (data) => {
         setCloseCallWhy(data, { against: undefined });
