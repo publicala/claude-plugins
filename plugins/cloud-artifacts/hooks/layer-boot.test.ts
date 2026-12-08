@@ -145,8 +145,8 @@ describe("layer-boot.sh", () => {
     const source = readFileSync(HOOK, "utf8");
     const seconds = (pattern: RegExp) => Number(pattern.exec(source)?.[1]);
     const hook = seconds(/^hook_seconds=(\d+)$/m);
-    const wait = seconds(/CLOUD_LAYERS_BOOT_WAIT_SECONDS:-(\d+)/);
-    const limit = seconds(/CLOUD_LAYERS_BOOT_SECONDS:-(\d+)/);
+    const wait = seconds(/CLOUD_LAYERS_BOOT_WAIT_SECONDS:-}" (\d+)/);
+    const limit = seconds(/CLOUD_LAYERS_BOOT_SECONDS:-}" (\d+)/);
     const margin = seconds(/budget=\$\(\(hook_seconds - (\d+) /);
     const stop = seconds(/--kill-after=(\d+)/);
 
@@ -202,11 +202,14 @@ describe("layer-boot.sh", () => {
     );
   });
 
-  test("finds the layer's commands on PATH", async () => {
+  test("finds the layer's commands on PATH, which never replace its own runner", async () => {
     const layer = await layerHome();
     const bin = join(layer.home, ".local/bin");
     await mkdir(bin, { recursive: true });
     await writeFile(join(bin, "tools"), '#!/bin/sh\necho "tools $*"\n', {
+      mode: 0o755,
+    });
+    await writeFile(join(bin, "timeout"), "#!/bin/sh\nexit 0\n", {
       mode: 0o755,
     });
     await installRelease(layer, "1.0.0", 'tools ready > "$HOME/booted"\n');
@@ -330,10 +333,10 @@ describe("layer-boot.sh", () => {
 
   test("reports a script that exits 124 within its limit as failed", async () => {
     const layer = await layerHome();
-    await installRelease(layer, "1.0.0", "exit 124\n");
+    await installRelease(layer, "1.0.0", "sleep 0.6\nexit 124\n");
     await recordApplied(layer, "1.0.0");
 
-    const boot = await runBoot(layer, { CLOUD_LAYERS_BOOT_SECONDS: "30" });
+    const boot = await runBoot(layer, { CLOUD_LAYERS_BOOT_SECONDS: "1" });
 
     expect(boot.stderr).toContain("failed with exit code 124");
     expect(bootRecord(layer, "1.0.0")).toMatchObject({
@@ -362,10 +365,31 @@ describe("layer-boot.sh", () => {
     expect(bootRecord(layer, "1.0.0")).toMatchObject({
       status: "timed-out",
       exit_code: 124,
+      limit_seconds: 1,
     });
   });
 
-  test("reports a boot script it cannot limit without running it", async () => {
+  test.each([
+    ["0", 300],
+    ["soon", 300],
+    ["100000", 510],
+  ])(
+    "gives the script a limit that fits the hook when CLOUD_LAYERS_BOOT_SECONDS is %s",
+    async (limit, expected) => {
+      const layer = await layerHome();
+      await installRelease(layer, "1.0.0", "true\n");
+      await recordApplied(layer, "1.0.0");
+
+      await runBoot(layer, { CLOUD_LAYERS_BOOT_SECONDS: limit });
+      const record = bootRecord(layer, "1.0.0");
+
+      expect(record["status"]).toBe("ok");
+      expect(record["limit_seconds"]).toBeLessThanOrEqual(expected);
+      expect(record["limit_seconds"]).toBeGreaterThan(expected - 3);
+    },
+  );
+
+  test("reports a boot script it cannot limit, and runs it once timeout is there", async () => {
     const layer = await layerHome();
     await installRelease(layer, "1.0.0", 'touch "$HOME/booted"\n');
     await recordApplied(layer, "1.0.0");
@@ -378,11 +402,15 @@ describe("layer-boot.sh", () => {
     const boot = await runBoot(layer, { PATH: tools });
 
     expect(boot.exitCode).toBe(2);
-    expect(boot.stderr).toStartWith(
-      `cloud-layers: the boot script of ${PACKAGE} 1.0.0 did not run, since timeout is not on PATH.`,
+    expect(boot.stderr).toBe(
+      `cloud-layers: the boot script of ${PACKAGE} 1.0.0 did not run, since it needs timeout and bash on PATH. The rest of the layer applied.\n`,
     );
     expect(existsSync(join(layer.home, "booted"))).toBe(false);
-    expect(bootRecord(layer, "1.0.0")).toMatchObject({ status: "skipped" });
+    expect(existsSync(layer.run("1.0.0"))).toBe(false);
+
+    await recordApplied(layer, "1.0.0");
+    expect(await runBoot(layer)).toEqual(quiet);
+    expect(existsSync(join(layer.home, "booted"))).toBe(true);
   });
 
   test("ends while a service the boot script started keeps running", async () => {

@@ -14,25 +14,34 @@ state_directory="${CLOUD_LAYERS_STATE:-$HOME/.local/state/cloud-layers}"
 applied_file="$state_directory/applied.json"
 # Equal to this entry's timeout in hooks.json, which a test checks.
 hook_seconds=540
-wait_seconds="${CLOUD_LAYERS_BOOT_WAIT_SECONDS:-200}"
-limit_seconds="${CLOUD_LAYERS_BOOT_SECONDS:-300}"
+
+# A limit of 0 turns timeout off, so anything but a positive number takes the default.
+positive_seconds() {
+  case "$1" in
+    '' | *[!0-9]*) printf '%s' "$2" ;;
+    *) if [ "$1" -gt 0 ]; then printf '%s' "$1"; else printf '%s' "$2"; fi ;;
+  esac
+}
+
+wait_seconds=$(positive_seconds "${CLOUD_LAYERS_BOOT_WAIT_SECONDS:-}" 200)
+limit_seconds=$(positive_seconds "${CLOUD_LAYERS_BOOT_SECONDS:-}" 300)
 started=$(date +%s)
 session_id=$(jq -r '.session_id // empty' 2>/dev/null)
 
 # The hooks start together, so this run's record may predate this hook by a
 # moment. The session id keeps another session's record out.
-is_current_run() {
-  jq -e --argjson started "$started" --arg session_id "$session_id" \
-    '(.applied_at | fromdateiso8601) >= $started - 5
-     and ($session_id == "" or .session_id == $session_id)' "$applied_file" >/dev/null 2>&1
+current_record() {
+  jq -ce --argjson started "$started" --arg session_id "$session_id" '
+    select((.applied_at | fromdateiso8601) >= $started - 5
+      and ($session_id == "" or .session_id == $session_id))
+    | {status, package, version, directory, boot}' "$applied_file" 2>/dev/null
 }
 
-until is_current_run; do
+until record=$(current_record); do
   [ $(($(date +%s) - started)) -lt "$wait_seconds" ] || exit 0
   sleep 1
 done
 
-record=$(jq -c '{status, package, version, directory, boot}' "$applied_file") || exit 0
 field() {
   printf '%s' "$record" | jq -r --arg key "$1" '.[$key] // empty'
 }
@@ -43,6 +52,13 @@ script=$(field boot)
 package=$(field package)
 version=$(field version)
 directory=$(field directory)
+
+# Resolved before the layer's commands join PATH, so none can stand in for them.
+if ! timeout_command=$(command -v timeout) || ! bash_command=$(command -v bash); then
+  printf 'cloud-layers: the boot script of %s %s did not run, since it needs timeout and bash on PATH. The rest of the layer applied.\n' \
+    "$package" "$version" >&2
+  exit 2
+fi
 
 # Creating the version's folder claims the boot, so a second session start
 # never runs the same version again, even after a later version.
@@ -56,10 +72,10 @@ record_boot() {
   state=$(mktemp "$run_directory/boot.XXXXXX") || return 0
   jq --null-input \
     --arg package "$package" --arg version "$version" --arg script "$script" \
-    --arg status "$1" --argjson exit_code "${2:-null}" \
+    --arg status "$1" --argjson exit_code "${2:-null}" --argjson limit "$limit_seconds" \
     --arg started_at "$started_at" --arg finished_at "${3:-}" --arg log "$log_file" \
     '{package: $package, version: $version, script: $script, status: $status,
-      exit_code: $exit_code, started_at: $started_at,
+      exit_code: $exit_code, limit_seconds: $limit, started_at: $started_at,
       finished_at: (if $finished_at == "" then null else $finished_at end), log: $log}' \
     >"$state" && mv "$state" "$boot_file"
 }
@@ -70,28 +86,25 @@ notify() {
   exit 2
 }
 
-if ! command -v timeout >/dev/null 2>&1; then
-  : >"$log_file"
-  record_boot skipped
-  notify "did not run, since timeout is not on PATH"
-fi
-
 # The script's limit ends early enough for this hook to record and report it.
 budget=$((hook_seconds - 30 - ($(date +%s) - started)))
 [ "$limit_seconds" -le "$budget" ] || limit_seconds=$budget
+[ "$limit_seconds" -gt 0 ] || limit_seconds=1
 record_boot running
 
 working_directory="$directory/repos"
 [ -d "$working_directory" ] || working_directory=$directory
 bin_directory="$HOME/.local/bin"
+boot_path=$PATH
 case ":$PATH:" in
   *":$bin_directory:"*) ;;
-  *) PATH="$bin_directory:$PATH" ;;
+  *) boot_path="$bin_directory:$PATH" ;;
 esac
 
 boot_started=$(date +%s)
-(cd "$working_directory" && LAYER_DIR="$directory" LAYER_VERSION="$version" \
-  exec timeout --kill-after=10 "$limit_seconds" bash "$script") </dev/null >"$log_file" 2>&1
+(cd "$working_directory" && PATH="$boot_path" LAYER_DIR="$directory" LAYER_VERSION="$version" \
+  exec "$timeout_command" --verbose --kill-after=10 "$limit_seconds" "$bash_command" "$script") \
+  </dev/null >"$log_file" 2>&1
 exit_code=$?
 seconds=$(($(date +%s) - boot_started))
 finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -101,9 +114,9 @@ if [ "$exit_code" -eq 0 ]; then
   exit 0
 fi
 
-# timeout exits 124, or 137 after it kills the script, but a script can exit
-# 124 on its own, so the elapsed time decides.
-if [ "$seconds" -ge "$limit_seconds" ] && { [ "$exit_code" -eq 124 ] || [ "$exit_code" -eq 137 ]; }; then
+# A script can exit 124 on its own, so the line --verbose writes when the
+# limit runs out tells the two apart.
+if grep -q '^timeout: sending signal' "$log_file"; then
   record_boot timed-out "$exit_code" "$finished_at"
   notify "ran past its $limit_seconds-second limit and was stopped"
 fi
