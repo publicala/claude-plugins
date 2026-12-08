@@ -3257,6 +3257,43 @@ describe("guard page", () => {
     await window.happyDOM.close();
   });
 
+  test("fits a chip's popover when the pointer enters the chip, and keeps it on a move inside", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const tip = document.querySelector(`#card-${TOTAL} .strip li.recurs .tip`);
+    const [term, meaning] = Array.from(tip?.querySelectorAll("dt, dd") ?? []);
+
+    if (!tip || !term || !meaning) {
+      throw new Error("The recurrence chip holds no popover.");
+    }
+
+    const room = () =>
+      /--room:\s*([^;]+)/.exec(tip.getAttribute("style") ?? "")?.[1];
+    const moveOnto = (target: typeof term, from: typeof term) =>
+      target.dispatchEvent(
+        new window.MouseEvent("mouseover", {
+          bubbles: true,
+          relatedTarget: from,
+        }),
+      );
+
+    moveOnto(term, document.body);
+    const fitted = room();
+    expect(fitted).toBeDefined();
+
+    // A fit takes the room off before it measures, so a scrolled popover
+    // would jump back to its top.
+    tip.setAttribute("style", "--room: 40px");
+    moveOnto(meaning, term);
+    expect(room()).toBe("40px");
+
+    moveOnto(term, document.body);
+    expect(room()).toBe(fitted);
+    expect(errors).toEqual([]);
+    await window.happyDOM.close();
+  });
+
   test("marks what differs between the wrong code and the code to write", async () => {
     const { window, document, errors } = await openPage(
       await build(await guardData(), EXAMPLE),

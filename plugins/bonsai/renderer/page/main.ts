@@ -1529,11 +1529,15 @@ const KEYS: Record<string, Decision> = {
    under its chip, or over it when it fits under no more and has more room
    there, and scrolls when neither side holds all of it. */
 function fitTip(e: Event) {
-  const tip =
-    e.target instanceof Element
-      ? e.target.closest("li.has-tip")?.querySelector<HTMLElement>(".tip")
-      : null;
-  if (!tip) return;
+  const holder =
+    e.target instanceof Element ? e.target.closest("li.has-tip") : null;
+  const tip = holder?.querySelector<HTMLElement>(".tip");
+  if (!holder || !tip) return;
+  // A move inside the chip changes no room, and a new fit would scroll
+  // the popover back to its top.
+  const from =
+    e instanceof MouseEvent || e instanceof FocusEvent ? e.relatedTarget : null;
+  if (from instanceof Node && holder.contains(from)) return;
   tip.style.setProperty("--shift", "0px");
   tip.style.removeProperty("--room");
   tip.classList.remove("up");
@@ -1546,10 +1550,10 @@ function fitTip(e: Event) {
     ? window.innerHeight
     : dock.getBoundingClientRect().top;
   const below = floor - box.top;
-  const above = tip.parentElement?.getBoundingClientRect().top ?? 0;
+  const above = holder.getBoundingClientRect().top;
   const up = box.height > below && above > below;
   tip.classList.toggle("up", up);
-  tip.style.setProperty("--room", `${Math.max(up ? above : below, 80) - 8}px`);
+  tip.style.setProperty("--room", `${Math.max((up ? above : below) - 8, 0)}px`);
 }
 document.addEventListener("mouseover", fitTip);
 document.addEventListener("focusin", fitTip);
