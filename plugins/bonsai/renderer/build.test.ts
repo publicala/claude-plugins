@@ -1556,11 +1556,21 @@ describe("guard build", () => {
     ]);
   });
 
-  test("reads a full name, another scheme and another letter case as the same repository", async () => {
+  test("takes a round's repositories from its thread and finding links alone", async () => {
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).cost.overlap =
+      "https://github.com/acme/shop/pull/4 edits `InvoicePdf.php`. Merge this one after it.";
+
+    expect((await build(data, EXAMPLE)).run.repos).toEqual([
+      "https://github.com/acme/books",
+    ]);
+  });
+
+  test("reads a full name, another scheme, a default port and another letter case as the same repository", async () => {
     const data = await guardData();
     changeIn(data.changes, TOTAL).repo = "acme/books";
     firstQuote(changeIn(data.changes, NOW)).url =
-      "http://GitHub.com/Acme/Books/pull/57#discussion_r2011655";
+      "HTTP://GitHub.com:80/Acme/Books/pull/57#discussion_r2011655";
     const page = await build(data, EXAMPLE);
 
     expect(page.changes.map((change) => change.repo)).toEqual([
@@ -3340,11 +3350,16 @@ describe("guard page", () => {
     expect(document.querySelector(".answers")?.textContent).toContain(
       "Build 4",
     );
-    expect(document.querySelector(".answers .g-repo")).toBeNull();
+    // Three cards and the one pulled back to build, one later, one skipped.
+    expect(
+      Array.from(document.querySelectorAll(".answers .g-repo")).map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["books", "books", "books", "books", "books", "books"]);
     await window.happyDOM.close();
   });
 
-  test("names each repository on the sheet of a round over two", async () => {
+  test("names each card's repository on the sheet", async () => {
     const data = await guardData();
     changeIn(data.changes, TOTAL).repo = "shop";
     const { window, document, errors } = await openPage(

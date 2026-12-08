@@ -164,6 +164,8 @@ export function pairMarks(wrong: string, right: string): [string, string] {
     if (b === -1) continue;
     beforeHtml[a] = whole(before[a] ?? "");
     afterHtml[b] = whole(after[b] ?? "");
+    // A line both blocks hold shows one site, wherever it sits.
+    if (named(removed)) anchors++;
   }
   let from = 0;
   for (const [a, removed] of A.entries()) {

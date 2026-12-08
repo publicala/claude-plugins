@@ -140,6 +140,15 @@ describe("diff", () => {
     ]);
   });
 
+  test("pairMarks marks a move when a bracket is the only line in order", () => {
+    expect(
+      pairMarks("send($order);\n}", "}\nsend($receipt);\nsend($order);"),
+    ).toEqual([
+      "<mark>send($order);</mark>\n}",
+      "}\n<mark>send($receipt);</mark>\n<mark>send($order);</mark>",
+    ]);
+  });
+
   test("pairMarks keeps the spaces a marked line ends in", () => {
     expect(
       pairMarks(
