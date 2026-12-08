@@ -90,7 +90,8 @@
       "recommendation": "close call",
       "why": {
         "recurs": "code-shows-it",
-        "verdict": "Close call: the cast needs a prep PR before the check can land.",
+        "for": "An enum cast turns a misspelled status into an error at the write.",
+        "against": "The cast needs a prep PR before the check can land.",
         "text": "A misspelled status is stored as it is, so the order drops out of every status filter and the fulfilment queue with no error. `main` passes `status` as a string all over, so a session copies the form it sees."
       },
       "caught": {
@@ -185,7 +186,8 @@
       "recommendation": "close call",
       "why": {
         "recurs": "once",
-        "verdict": "Close call: the rule lives far from the change site, so a line is the only rung that reaches it.",
+        "for": "Nothing near `User::create()` shows the deleted rows, so a session can't see the rule.",
+        "against": "Nothing enforces a line, and one flow hit this so far.",
         "text": "A second user row for an email a deleted account holds splits the customer's invoices across two rows, and nothing errors. One flow created the duplicate, and nothing near `User::create()` shows the deleted rows."
       },
       "caught": {

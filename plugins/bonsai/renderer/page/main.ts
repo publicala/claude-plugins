@@ -552,6 +552,11 @@ function showsHtml(c: Candidate) {
     return `<p class="g-note">Rewrites the code on commit, so it prints no message.</p>`;
   return `<section class="g-sec"><h4>${g.rung === 2 ? "It prints" : "A session that breaks it sees"}</h4>${codeBlock("msg", "Message", "", esc(g.message))}</section>`;
 }
+/* A close call rests on two sides, so its card gives each a fixed place. */
+const stanceHtml = (why: Candidate["why"]) =>
+  why.verdict === null
+    ? `<dl class="g-sides"><div><dt>For</dt><dd>${told(why.for)}</dd></div><div><dt>Against</dt><dd>${told(why.against)}</dd></div></dl>`
+    : `<p class="g-verdict">${told(why.verdict)}</p>`;
 function guardCard(c: Candidate, p = "") {
   const m = c.mistake,
     caught = c.caught;
@@ -577,7 +582,7 @@ function guardCard(c: Candidate, p = "") {
       ${builtLink(c.id)}
       ${candidateBand(c)}
       ${stripHtml(c)}
-      <p class="g-verdict">${told(c.why.verdict)}</p>
+      ${stanceHtml(c.why)}
       <section class="g-sec"><h4>The mistake</h4><div class="pair">${codeBlock("wrong", "Wrong", m.lang, wrong)}${codeBlock("right", "Write instead", m.lang, right)}</div>${m.note ? `<p class="g-note">${told(m.note)}</p>` : ""}</section>
       ${showsHtml(c)}
       <div class="g-folds">

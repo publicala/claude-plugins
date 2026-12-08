@@ -153,7 +153,8 @@ const MAX_CALLS = 5;
 const MAX_READY_GROUPS = 3;
 const MAX_FULL_PREVIEW_LINES = 400;
 
-const RECOMMENDATIONS = ["recommended", "close call", "low value"] as const;
+const CLOSE_CALL = "close call";
+const RECOMMENDATIONS = ["recommended", CLOSE_CALL, "low value"] as const;
 const RUNGS = [
   "Unwritable",
   "Auto-fix",
@@ -200,6 +201,8 @@ const MIN_WHY_SENTENCES = 2;
 const MAX_GUARD_TITLE_LENGTH = 60;
 const MAX_CASE_LENGTH = 110;
 const MAX_VERDICT_LENGTH = 140;
+/** A close call shows its two sides one under the other, each in a line or two. */
+const MAX_SIDE_LENGTH = 110;
 /** Cost and tradeoff rows sit in a fold, and still answer in a sentence or two. */
 const MAX_DETAIL_LENGTH = 200;
 /** A cost row that opens with this word asks for nothing new. */
@@ -300,11 +303,15 @@ interface PageCaught {
   quotes: { reviewer: string; text: string; url: string; pr: string | null }[];
 }
 
-interface PageWhy {
+/** A close call rests on two sides, and any other recommendation on one verdict. */
+type PageStance =
+  | { verdict: string; for: null; against: null }
+  | { verdict: null; for: string; against: string };
+
+type PageWhy = PageStance & {
   recurs: (typeof RECURRENCES)[number];
-  verdict: string;
   text: string;
-}
+};
 
 interface PageTradeoff {
   forbids: string;
@@ -1339,23 +1346,78 @@ function resolveMistake(owner: string, value: unknown): JsonObject {
   };
 }
 
-function resolveWhy(owner: string, value: unknown, threads: number): PageWhy {
+const STANCE_HOLDS = {
+  verdict: "what the recommendation rests on",
+  for: "what building it buys",
+  against: "what makes it doubtful",
+} as const;
+
+const whyNeeds = (owner: string, closeCall: boolean): string =>
+  closeCall
+    ? `${owner} needs "why": { "recurs", "for", "against", "text" }. A close call says in one sentence each ${STANCE_HOLDS.for} and ${STANCE_HOLDS.against}, and the text why a fresh session writes the mistake again.`
+    : `${owner} needs "why": { "recurs", "verdict", "text" }. The verdict says in one sentence ${STANCE_HOLDS.verdict}, and the text why a fresh session writes the mistake again.`;
+
+/** A stance reads open on the card, so each part is one short sentence. */
+function ensureOneSentence(
+  owner: string,
+  field: keyof typeof STANCE_HOLDS,
+  text: string,
+  limit: number,
+): void {
   ensure(
-    isRecord(value) &&
-      isFilledString(value.verdict) &&
-      isFilledString(value.text),
-    `${owner} needs "why": { "recurs", "verdict", "text" }. The verdict says in one sentence what the recommendation rests on, and the text why a fresh session writes the mistake again.`,
-  );
-  ensure(
-    sentences(value.verdict) === 1,
-    `${owner} needs "why.verdict" in one sentence: what the recommendation rests on. The rest goes in "why.text".`,
+    sentences(text) === 1,
+    `${owner} needs "why.${field}" in one sentence: ${STANCE_HOLDS[field]}. The rest goes in "why.text".`,
   );
 
-  const verdictLength = shownLength(value.verdict);
+  const length = shownLength(text);
   ensure(
-    verdictLength <= MAX_VERDICT_LENGTH,
-    `${owner} has a "why.verdict" of ${verdictLength} characters. Say what the recommendation rests on in ${MAX_VERDICT_LENGTH} or fewer.`,
+    length <= limit,
+    `${owner} has a "why.${field}" of ${length} characters. Say ${STANCE_HOLDS[field]} in ${limit} or fewer.`,
   );
+}
+
+function resolveStance(
+  owner: string,
+  why: JsonObject,
+  closeCall: boolean,
+): PageStance {
+  if (closeCall) {
+    ensure(
+      isFilledString(why.for) && isFilledString(why.against),
+      `${owner} is a close call, so it needs "why.for" and "why.against" in place of "why.verdict": ${STANCE_HOLDS.for} and ${STANCE_HOLDS.against}, in one sentence each.`,
+    );
+    ensure(
+      why.verdict === undefined,
+      `${owner} is a close call, so it carries no "why.verdict": "why.for" and "why.against" hold its two sides.`,
+    );
+    ensureOneSentence(owner, "for", why.for, MAX_SIDE_LENGTH);
+    ensureOneSentence(owner, "against", why.against, MAX_SIDE_LENGTH);
+
+    return { verdict: null, for: why.for, against: why.against };
+  }
+
+  ensure(
+    why.for === undefined && why.against === undefined,
+    `${owner} carries "why.for" or "why.against", which hold the two sides of a close call. Say ${STANCE_HOLDS.verdict} in "why.verdict".`,
+  );
+  ensure(isFilledString(why.verdict), whyNeeds(owner, closeCall));
+  ensureOneSentence(owner, "verdict", why.verdict, MAX_VERDICT_LENGTH);
+
+  return { verdict: why.verdict, for: null, against: null };
+}
+
+function resolveWhy(
+  owner: string,
+  value: unknown,
+  threads: number,
+  closeCall: boolean,
+): PageWhy {
+  ensure(
+    isRecord(value) && isFilledString(value.text),
+    whyNeeds(owner, closeCall),
+  );
+
+  const stance = resolveStance(owner, value, closeCall);
   ensure(
     sentences(value.text) >= MIN_WHY_SENTENCES,
     `${owner} needs "why.text" in ${MIN_WHY_SENTENCES} sentences at least: what goes wrong when the mistake ships, then why a fresh session writes it again.`,
@@ -1369,7 +1431,7 @@ function resolveWhy(owner: string, value: unknown, threads: number): PageWhy {
     `${owner} says the review saw the mistake again, but "caught.count" is 1. Count every thread that raised it, or pick another "why.recurs".`,
   );
 
-  return { recurs: value.recurs, verdict: value.verdict, text: value.text };
+  return { ...stance, recurs: value.recurs, text: value.text };
 }
 
 function ensureDetailFits(owner: string, field: string, text: string): void {
@@ -1501,8 +1563,8 @@ function ensureCountsInCost(
   why: PageWhy,
   cost: PageCostRow[],
 ): void {
-  for (const field of ["verdict", "text"] as const) {
-    for (const number of numbersIn(why[field])) {
+  for (const field of ["verdict", "for", "against", "text"] as const) {
+    for (const number of numbersIn(why[field] ?? "")) {
       if (Number(number) < 2) {
         continue;
       }
@@ -1575,7 +1637,12 @@ function resolveCandidate(
     caught.quotes.map((item) => item.url),
     context.repositories,
   );
-  const why = resolveWhy(owner, candidate.why, caught.count);
+  const why = resolveWhy(
+    owner,
+    candidate.why,
+    caught.count,
+    candidate.recommendation === CLOSE_CALL,
+  );
   const mistake = resolveMistake(owner, candidate.mistake);
   const guardrail = resolveGuardrail(owner, candidate.guardrail);
   if (guardrail.tool !== null) {
@@ -2268,7 +2335,7 @@ function guardSummary(page: Page): string {
       : `; resident est. ${residentFiles.reduce((sum, file) => sum + file.tokens, 0)} tokens before`;
 
   return (
-    `${plural(page.changes.length, "candidate")}: ${count("recommended")} recommended, ${plural(count("close call"), "close call")}, ${count("low value")} low value; ` +
+    `${plural(page.changes.length, "candidate")}: ${count("recommended")} recommended, ${plural(count(CLOSE_CALL), "close call")}, ${count("low value")} low value; ` +
     `${page.notNow.length} not now; ${page.none.length} with no guardrail; ${plural(page.questions.length, "question")}${resident}`
   );
 }

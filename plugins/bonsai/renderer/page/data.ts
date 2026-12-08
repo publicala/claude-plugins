@@ -123,13 +123,16 @@ export type Recurrence =
   | "code-shows-it"
   | "once";
 
+/**
+ * What the recommendation rests on, open on the card. A close call rests
+ * on two sides, and any other recommendation on one verdict.
+ */
+type Stance =
+  | { verdict: string; for: null; against: null }
+  | { verdict: null; for: string; against: string };
+
 /** Why a guardrail is worth building: the value verdict of the cost gate. */
-export interface Why {
-  recurs: Recurrence;
-  /** One sentence, open on the card: what the recommendation rests on. */
-  verdict: string;
-  text: string;
-}
+export type Why = Stance & { recurs: Recurrence; text: string };
 
 /** What a check costs in rigidity. A CLAUDE.md line carries none. */
 export interface Tradeoff {
