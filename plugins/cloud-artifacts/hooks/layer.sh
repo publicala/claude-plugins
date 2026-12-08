@@ -5,8 +5,15 @@
 # Claude. Records what it applied in applied.json, and always exits 0 so a
 # store outage never blocks a session.
 
-[ "${CLOUD_LAYERS:-}" = 1 ] || exit 0
-[ -n "${CLOUD_ARTIFACTS_URL:-}" ] || exit 0
+state_directory="${CLOUD_LAYERS_STATE:-$HOME/.local/state/cloud-layers}"
+state_file="$state_directory/applied.json"
+disabled_reason=''
+if [ "${CLOUD_LAYERS:-}" != 1 ]; then
+  disabled_reason="CLOUD_LAYERS is off"
+elif [ -z "${CLOUD_ARTIFACTS_URL:-}" ]; then
+  disabled_reason="CLOUD_ARTIFACTS_URL is missing"
+fi
+[ -z "$disabled_reason" ] || [ -f "$state_file" ] || exit 0
 
 # The hook runs this file by its full path, so $0 names its directory.
 # shellcheck source=store.sh
@@ -18,11 +25,8 @@
 # so the real token never enters the session.
 store_token="${CLOUD_ARTIFACTS_TOKEN:-network-secret}"
 store_url="${CLOUD_ARTIFACTS_URL%/}"
-# Shares the SessionStart timeout with the installer, which runs first.
-store_deadline=$(($(date +%s) + ${CLOUD_LAYERS_BUDGET_SECONDS:-45}))
 layers_root="${CLOUD_LAYERS_HOME:-$HOME/.local/share/cloud-layers}"
 layers_root=${layers_root%/}
-state_directory="${CLOUD_LAYERS_STATE:-$HOME/.local/state/cloud-layers}"
 config_directory="${CLAUDE_CONFIG_DIR-$HOME/.claude}"
 skills_directory="$config_directory/skills"
 commands_directory="$config_directory/commands"
@@ -66,7 +70,7 @@ account_email() {
 
 is_package_path() {
   case "$1" in
-    '' | /* | .. | ../* | */.. | */../* | *"'"*) return 1 ;;
+    '' | /* | .. | ../* | */.. | */../*) return 1 ;;
   esac
 
   is_inside_package "$destination/$1"
@@ -98,20 +102,32 @@ sed_escape() {
   printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'
 }
 
-# Claude Code resolves ${CLAUDE_SKILL_DIR} to the link's path and leaves
-# ${CLAUDE_PLUGIN_ROOT} as it is outside a plugin, so the hook writes the
-# real paths into the file before linking it.
-resolve_paths() (
-  file=$1
-  skill_directory=$2
-  plugin_root=$3
+# Keep the package's Markdown intact so aliases can expand the same source
+# with different plugin and skill paths.
+expand_paths() (
+  source=$1
+  copy=$2
+  skill_directory=$3
+  plugin_root=$4
 
-  rewritten=$(mktemp "$file.XXXXXX") || return 1
+  mkdir -p "${copy%/*}" || return 1
+  rewritten=$(mktemp "$copy.XXXXXX") || return 1
   trap 'rm -f "$rewritten"' EXIT
 
   sed -e "s|[\$]{CLAUDE_SKILL_DIR}|$(sed_escape "$skill_directory")|g" \
     -e "s|[\$]{CLAUDE_PLUGIN_ROOT}|$(sed_escape "${plugin_root:-$skill_directory}")|g" \
-    "$file" >"$rewritten" && mv "$rewritten" "$file"
+    "$source" >"$rewritten" && mv "$rewritten" "$copy"
+)
+
+link_skill_resources() (
+  mkdir -p "$2" || return 1
+
+  for resource in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$resource" ] || [ -L "$resource" ] || continue
+    name=${resource##*/}
+    [ "$name" != SKILL.md ] || continue
+    ln -sfn "$resource" "$2/$name" || return 1
+  done
 )
 
 link_entry() (
@@ -119,6 +135,8 @@ link_entry() (
   source=$2
   target_directory=$3
   name=$4
+  skill_directory=$5
+  plugin_root=$6
   list="$work/${kind}s"
   target="$target_directory/$name"
 
@@ -144,6 +162,21 @@ link_entry() (
     return 1
   fi
 
+  markdown="$source"
+  [ "$kind" != skill ] || markdown="$source/SKILL.md"
+
+  # shellcheck disable=SC2016
+  if grep -Fq -e '${CLAUDE_SKILL_DIR}' -e '${CLAUDE_PLUGIN_ROOT}' "$markdown"; then
+    copy="$layers_root/.expanded/$package/$version/${kind}s/$name"
+    if [ "$kind" = skill ]; then
+      link_skill_resources "$source" "$copy" || return 1
+      expand_paths "$markdown" "$copy/SKILL.md" "$skill_directory" "$plugin_root" || return 1
+    else
+      expand_paths "$markdown" "$copy" "$skill_directory" "$plugin_root" || return 1
+    fi
+    source=$copy
+  fi
+
   mkdir -p "${target%/*}" && ln -sfn "$source" "$target" || return 1
   printf '%s\n' "$name" >>"$list"
   touch "$work/skills-changed"
@@ -157,8 +190,7 @@ link_skill() (
   fi
 
   [ -f "$directory/SKILL.md" ] || return 1
-  resolve_paths "$directory/SKILL.md" "$directory" "$2" || return 1
-  link_entry skill "$directory" "$skills_directory" "$(basename "$directory")"
+  link_entry skill "$directory" "$skills_directory" "${directory##*/}" "$directory" "$2"
 )
 
 # A folder that holds SKILL.md is one skill. Any other folder holds one
@@ -218,8 +250,7 @@ link_plugin_commands() (
       case "$command" in
         *.md)
           [ -f "$command" ] || continue
-          resolve_paths "$command" "$plugin_root" "$plugin_root" || continue
-          link_entry command "$command" "$commands_directory" "$relative"
+          link_entry command "$command" "$commands_directory" "$relative" "$plugin_root" "$plugin_root"
           ;;
       esac
     fi
@@ -260,6 +291,7 @@ write_executable() (
   fi
 
   mkdir -p "$bin_directory" || return 1
+  quoted_file=$(jq -nr --arg file "$file" '$file | @sh') || return 1
   wrapper=$(mktemp "$bin_directory/.cloud-layers.XXXXXX") || return 1
   trap 'rm -f "$wrapper"' EXIT
 
@@ -267,8 +299,8 @@ write_executable() (
   # CLOUD_LAYERS_PHP.
   # shellcheck disable=SC2016
   case "$runner" in
-    php) printf '#!/bin/sh\n# cloud-layers: %s\nexec "${CLOUD_LAYERS_PHP:-php}" '"'%s'"' "$@"\n' "$package" "$file" ;;
-    *) printf '#!/bin/sh\n# cloud-layers: %s\nexec '"'%s'"' "$@"\n' "$package" "$file" ;;
+    php) printf '#!/bin/sh\n# cloud-layers: %s\nexec "${CLOUD_LAYERS_PHP:-php}" %s "$@"\n' "$package" "$quoted_file" ;;
+    *) printf '#!/bin/sh\n# cloud-layers: %s\nexec %s "$@"\n' "$package" "$quoted_file" ;;
   esac >"$wrapper" && chmod 0755 "$wrapper" && mv "$wrapper" "$target" || return 1
 
   printf '%s\n' "$name" >>"$work/bin"
@@ -286,7 +318,8 @@ remove_dropped_links() (
 )
 
 remove_dropped() {
-  printf '%s\n' "$skills_directory"/* | remove_dropped_links "$skills_directory" "$work/skills"
+  printf '%s\n' "$skills_directory"/* "$skills_directory"/.[!.]* "$skills_directory"/..?* |
+    remove_dropped_links "$skills_directory" "$work/skills"
   if [ -d "$commands_directory" ]; then
     find -H "$commands_directory" -type l | remove_dropped_links "$commands_directory" "$work/commands"
   fi
@@ -339,7 +372,7 @@ read_manifest() {
     boot=$(jq -r '.boot // empty' "$manifest")
 }
 
-apply_layer() {
+prepare_layer() {
   storage_root=$(realpath "$layers_root" 2>/dev/null) || return 1
   package_root="${storage_root%/}/$package/$version"
 
@@ -348,12 +381,13 @@ apply_layer() {
     return 1
   fi
 
-  if ! read_manifest; then
-    report "$package $version: invalid manifest.json, so nothing was applied"
-    [ ! -s "$work/manifest-error" ] || report "$(cat "$work/manifest-error")"
-    return 1
-  fi
+  read_manifest && return 0
+  report "$package $version: invalid manifest.json, so the release was skipped"
+  [ ! -s "$work/manifest-error" ] || report "$(cat "$work/manifest-error")"
+  return 1
+}
 
+apply_layer() {
   while IFS= read -r path; do
     if ! is_package_path "$path" || [ ! -d "$destination/$path" ]; then
       skip "the skills folder '$path' is not a folder of the package"
@@ -421,34 +455,53 @@ count() {
   wc -l <"$1" | tr -d ' '
 }
 
-# The highest version already unpacked, for a session the store cannot reach.
-installed_version() {
+installed_versions() {
   for directory in "$layers_root/$package"/*/; do
     [ -f "$directory/manifest.json" ] && basename "$directory"
-  done | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+  done | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1nr -k2,2nr -k3,3nr
+}
+
+prepare_cached_layer() {
+  installed_versions >"$work/installed-versions"
+  while IFS= read -r version; do
+    destination="$layers_root/$package/$version"
+    prepare_layer && return 0
+  done <"$work/installed-versions"
+
+  version=''
+  destination=''
+  return 1
 }
 
 fetch_layer() {
-  if store_install "$package" "$layers_root"; then
-    version=$store_version
-    destination=$store_destination
-    return 0
-  fi
+  unpublished="$layers_root/.$package.unpublished"
+  fetched=false
+  store_install "$package" "$layers_root" && fetched=true
 
   if [ "$store_latest_missing" = true ]; then
+    mkdir -p "$unpublished" || report "$package: unable to mark the cached layer as unpublished"
     no_layer
     return 1
   fi
 
-  version=$(installed_version)
-
-  if [ -z "$version" ]; then
-    report "$store_problem"
-    return 1
+  if [ "$store_latest_found" = true ] && [ -d "$unpublished" ]; then
+    rmdir "$unpublished" || report "$package: unable to make the cached layer available again"
   fi
 
-  destination="$layers_root/$package/$version"
-  fallback_problem=$store_problem
+  if [ "$fetched" = true ]; then
+    version=$store_version
+    destination=$store_destination
+    prepare_layer
+    return
+  fi
+
+  if [ ! -e "$unpublished" ] && prepare_cached_layer; then
+    fallback_problem=$store_problem
+    return 0
+  fi
+
+  report "$store_problem"
+  return 1
 }
 
 no_layer() {
@@ -469,6 +522,14 @@ main() {
   fi
 
   email=$(account_email)
+
+  if [ -n "$disabled_reason" ]; then
+    remove_dropped
+    report "$disabled_reason, so no layer was applied"
+    status=disabled
+    return 0
+  fi
+
   domain=$(printf '%s' "${CLOUD_LAYERS_DOMAIN:-}" | tr '[:upper:]' '[:lower:]')
 
   if [ -z "$domain" ]; then
@@ -495,6 +556,13 @@ main() {
       ;;
   esac
 
+  if [ -f "$state_file" ]; then
+    previous_email=$(jq -r '.email | strings' "$state_file" 2>/dev/null)
+    if [ "$previous_email" != "$email" ]; then
+      remove_dropped
+    fi
+  fi
+
   if ! command -v curl >/dev/null 2>&1 || ! command -v realpath >/dev/null 2>&1; then
     report "curl and realpath are required, so no layer was applied"
     return 0
@@ -506,6 +574,8 @@ main() {
   fi
 
   package="env-layer-$id"
+  # Shares the SessionStart timeout with the installer, which runs first.
+  store_deadline=$(($(date +%s) + ${CLOUD_LAYERS_BUDGET_SECONDS:-45}))
   fetch_layer && apply_layer
 }
 
@@ -525,7 +595,7 @@ record_state() {
       directory: $directory, applied_at: $applied_at,
       skills: ($skills | lines), commands: ($commands | lines), executables: ($bin | lines),
       claude_md_characters: ($claude_md | length), skipped: ($skipped | lines), report: ($report | lines)}' \
-    >"$state" && mv "$state" "$state_directory/applied.json"
+    >"$state" && mv "$state" "$state_file"
 }
 
 print_hook_output() {

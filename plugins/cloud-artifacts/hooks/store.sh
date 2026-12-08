@@ -53,11 +53,13 @@ store_detect_platform() {
 # and a folder name. On success it sets store_version, store_destination and
 # store_downloaded. On failure it sets store_problem and returns 1, and
 # store_latest_missing is true when the store has no release of the package.
+# store_latest_found is true when the lookup found a release.
 store_install() {
   store_package=$1
   store_root=$2
   store_downloaded=false
   store_latest_missing=false
+  store_latest_found=false
 
   store_latest_result=0
   store_latest_response=$(store_fetch --write-out '\n%{http_code}' "$store_url/v1/$store_package/latest" 2>&1) || store_latest_result=$?
@@ -80,6 +82,7 @@ store_install() {
     store_problem="$store_package: the store's manifest has no valid version"
     return 1
   fi
+  store_latest_found=true
 
   if [ -z "$store_entry" ]; then
     store_problem="$store_package $store_version: no build for $store_platform"

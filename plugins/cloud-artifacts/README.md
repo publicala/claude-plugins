@@ -82,7 +82,7 @@ The package holds a `manifest.json` at its top. All paths must resolve inside th
 }
 ```
 
-The hook unpacks it under `~/.local/share/cloud-layers/env-layer-{id}/{version}`. It checks every manifest section before it changes any links or executables. If the manifest is invalid, the hook keeps the previous entries and reports the error. It checks paths from the manifest and paths it finds in the package, and reports any that lead outside it.
+The hook unpacks it under `~/.local/share/cloud-layers/env-layer-{id}/{version}`. It checks every manifest section before applying a release and reports paths that lead outside the package. If the manifest is invalid, the hook reports the error and keeps any entries it already installed for the current account.
 
 The layer puts skills and commands under `CLAUDE_CONFIG_DIR`. The default is `~/.claude`.
 
@@ -93,13 +93,15 @@ The layer puts skills and commands under `CLAUDE_CONFIG_DIR`. The default is `~/
 
 The hook uses the optional `boot` field only to check the script's path.
 
-Claude Code reads `${CLAUDE_SKILL_DIR}` in a linked skill as the link's path, and leaves `${CLAUDE_PLUGIN_ROOT}` as it is outside a plugin. The hook writes the real paths into each linked `SKILL.md` and command first, so a skill that reads `${CLAUDE_SKILL_DIR}/../references` still finds its files.
+Claude Code reads `${CLAUDE_SKILL_DIR}` in a linked skill as the link's path, and leaves `${CLAUDE_PLUGIN_ROOT}` as it is outside a plugin. The hook makes a copy of each `SKILL.md` or command that uses these variables and fills in the package paths for that entry. Plugins that share a source file each get a copy with their own paths.
 
-A new version or account can replace an earlier layer's entries. The hook removes entries that belonged to any earlier layer and are absent from the current one. It leaves files from other sources in place and reports conflicts.
+When the account changes, the hook removes all previous layer entries before it contacts the store. A new version for the same account removes entries it drops. The hook leaves files from other sources in place and reports conflicts.
 
-A 404 from the package's `latest` lookup means the account has no published layer. The hook removes earlier layer entries silently. For other store failures, including a missing release archive, it tries the highest version already unpacked for the current account.
+If you turn layers off or remove the store URL after the hook records a layer run, the hook removes its entries and records why.
 
-Every run writes `~/.local/state/cloud-layers/applied.json`: the account, the version, what was linked, what was skipped and why. It never leaves the machine.
+A 404 from the package's `latest` lookup means the account has no published layer. The hook removes its entries and blocks fallback for that package until a successful lookup finds a release. For other store failures, including a missing release archive, it uses the newest eligible cached release with a valid manifest.
+
+The hook records layer runs and cleanup in `~/.local/state/cloud-layers/applied.json`. This file stays on the machine and lists the account, version, links, and reasons for any skipped entries.
 
 | Variable | Effect |
 | --- | --- |
@@ -107,6 +109,8 @@ Every run writes `~/.local/state/cloud-layers/applied.json`: the account, the ve
 | `CLOUD_LAYERS_DOMAIN` | Required when layers are on. Sets the one email domain eligible for layers |
 | `CLOUD_LAYERS_PHP` | The PHP a `"with": "php"` command runs |
 | `CLOUD_LAYERS_BUDGET_SECONDS` | The layer download's time budget, 45 seconds by default |
+
+Layers assume one account per home directory.
 
 ## Requirements
 

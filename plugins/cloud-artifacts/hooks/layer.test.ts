@@ -76,6 +76,7 @@ function readHookOutput(output: string): {
 
 const releases = new Map<string, Release>();
 const missingArchives = new Set<string>();
+const latestOverrides = new Map<string, () => Response | undefined>();
 const requests: { path: string; authorization: string | null }[] = [];
 const temporary: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
@@ -100,6 +101,13 @@ beforeAll(() => {
       }
 
       const [, , packageName = "", version, file] = path.split("/");
+      if (version === "latest") {
+        const override = latestOverrides.get(packageName)?.();
+        if (override !== undefined) {
+          return override;
+        }
+      }
+
       const release = releases.get(packageName);
 
       if (release === undefined) {
@@ -137,6 +145,7 @@ afterAll(() => server.stop(true));
 afterEach(async () => {
   releases.clear();
   missingArchives.clear();
+  latestOverrides.clear();
   requests.length = 0;
   await Promise.all(
     temporary
@@ -330,15 +339,13 @@ describe("layer.sh", () => {
       path: `/v1/${PACKAGE}/latest`,
       authorization: `Bearer ${TOKEN}`,
     });
-    expect(readlinkSync(join(skills, "alpha"))).toBe(
-      join(layer, "repos/tools/.claude/skills/alpha"),
-    );
-    expect(readlinkSync(join(skills, "jot"))).toBe(
-      join(layer, "plugins/notes/skills/jot"),
-    );
-    expect(readlinkSync(join(session.home, ".claude/commands/note.md"))).toBe(
-      join(layer, "plugins/notes/commands/note.md"),
-    );
+    expect(lstatSync(join(skills, "alpha")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(skills, "jot")).isSymbolicLink()).toBe(true);
+    expect(
+      lstatSync(
+        join(session.home, ".claude/commands/note.md"),
+      ).isSymbolicLink(),
+    ).toBe(true);
     expect(readFileSync(join(skills, "alpha/SKILL.md"), "utf8")).toContain(
       `Read ${layer}/repos/tools/.claude/skills/alpha/../../../README.md first.`,
     );
@@ -385,6 +392,36 @@ describe("layer.sh", () => {
     expect(run(join(bin, "tools"))).toBe("tools one two");
     expect(run(join(bin, "tools-php"), { CLOUD_LAYERS_PHP: php })).toBe(
       `php ${layer}/repos/tools/tools.php one two`,
+    );
+  });
+
+  test("quotes apostrophes in executable and PHP wrapper paths", async () => {
+    const script = "repos/tools/bin/ada's notes";
+    await publishLayer(
+      "1.0.0",
+      {
+        bin: [
+          { name: "tools", run: script },
+          { name: "tools-php", run: "repos/tools/tools.php", with: "php" },
+        ],
+      },
+      {
+        [script]: { content: '#!/bin/sh\necho "tools $*"\n', executable: true },
+        "repos/tools/tools.php": "<?php echo 'tools-php';\n",
+      },
+    );
+    const home = join(await temporaryDirectory(), "Ada's home");
+    await mkdir(home);
+    await writeAccount(home, `ada@${DOMAIN}`);
+    const php = join(home, "fake-php");
+    await writeFile(php, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+
+    const session = await runHookIn(home);
+    const bin = join(home, ".local/bin");
+
+    expect(run(join(bin, "tools"))).toBe("tools one two");
+    expect(run(join(bin, "tools-php"), { CLOUD_LAYERS_PHP: php })).toBe(
+      `${session.installed("1.0.0")}/repos/tools/tools.php\none\ntwo`,
     );
   });
 
@@ -578,6 +615,83 @@ describe("layer.sh", () => {
     );
   });
 
+  test.each(["store outage", "invalid manifest"])(
+    "removes the previous account's entries when the new account encounters a %s",
+    async (failure) => {
+      await publishLayer("1.0.0", fullManifest, fullFiles);
+      const { home } = await runHook();
+      const formerEntries = [
+        join(home, ".claude/skills/alpha"),
+        join(home, ".claude/commands/note.md"),
+        join(home, ".local/bin/tools"),
+      ];
+      expect(formerEntries.every((path) => existsSync(path))).toBe(true);
+      const personal = join(home, ".claude/commands/personal.md");
+      await writeFile(personal, "# Keep my command\n");
+      await writeAccount(home, `grace@${DOMAIN}`);
+      const grace = "env-layer-grace";
+      await publishLayer("1.0.0", { skills: false }, {}, grace);
+      let entriesAtLookup: string[] | undefined;
+      latestOverrides.set(grace, () => {
+        entriesAtLookup = formerEntries.filter((path) => existsSync(path));
+        if (failure === "store outage") {
+          return Response.json(
+            { error: "Store unavailable." },
+            { status: 503 },
+          );
+        }
+        return undefined;
+      });
+
+      const session = await runHookIn(home);
+
+      expect(entriesAtLookup).toEqual([]);
+      expect(session.applied()).toMatchObject({
+        status: "failed",
+        email: `grace@${DOMAIN}`,
+        skills: [],
+        commands: [],
+        executables: [],
+      });
+      expect(session.context).toContain(
+        failure === "store outage"
+          ? "unable to read the latest release"
+          : "invalid skills",
+      );
+      expect(session.reloadsSkills).toBe(true);
+      expect(formerEntries.some((path) => existsSync(path))).toBe(false);
+      expect(readFileSync(personal, "utf8")).toBe("# Keep my command\n");
+    },
+  );
+
+  test.each(["CLOUD_LAYERS", "CLOUD_ARTIFACTS_URL"])(
+    "removes recorded layer entries and reloads skills when %s is unset",
+    async (variable) => {
+      await publishLayer("1.0.0", fullManifest, fullFiles);
+      const { home } = await runHook();
+      const personal = join(home, ".local/bin/personal");
+      await writeFile(personal, "#!/bin/sh\necho personal\n");
+      requests.length = 0;
+
+      const session = await runHookIn(home, { [variable]: "" });
+
+      expect(requests).toEqual([]);
+      expect(session.applied()).toMatchObject({
+        status: "disabled",
+        email: `ada@${DOMAIN}`,
+        skills: [],
+        commands: [],
+        executables: [],
+      });
+      expect(session.context).toContain(variable);
+      expect(session.reloadsSkills).toBe(true);
+      expect(existsSync(join(home, ".claude/skills/alpha"))).toBe(false);
+      expect(existsSync(join(home, ".claude/commands/note.md"))).toBe(false);
+      expect(existsSync(join(home, ".local/bin/tools"))).toBe(false);
+      expect(readFileSync(personal, "utf8")).toContain("echo personal");
+    },
+  );
+
   test("applies the installed version when the store cannot answer", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
@@ -618,6 +732,62 @@ describe("layer.sh", () => {
       version: "1.0.0",
     });
     expect(run(join(first.home, ".local/bin/tools"))).toBe("tools one two");
+  });
+
+  test("blocks offline fallback after a latest 404 until a successful lookup", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const { home } = await runHook();
+    releases.delete(PACKAGE);
+    const unpublished = await runHookIn(home);
+    expect(unpublished.applied()["status"]).toBe("none");
+    const offline = { CLOUD_ARTIFACTS_URL: "http://127.0.0.1:9/" };
+
+    const blocked = await runHookIn(home, offline);
+    expect(blocked.applied()).toMatchObject({ status: "failed", version: "" });
+    expect(blocked.context).not.toContain("Applied the installed version");
+    expect(existsSync(join(home, ".local/bin/tools"))).toBe(false);
+
+    await publishLayer("2.0.0", {}, {});
+    missingArchives.add(PACKAGE);
+    const republished = await runHookIn(home);
+
+    expect(republished.applied()).toMatchObject({
+      status: "applied",
+      version: "1.0.0",
+    });
+    expect(run(join(home, ".local/bin/tools"))).toBe("tools one two");
+    const restored = await runHookIn(home, offline);
+    expect(restored.applied()).toMatchObject({
+      status: "applied",
+      version: "1.0.0",
+    });
+  });
+
+  test("falls back to the newest cached version with a valid manifest", async () => {
+    await publishLayer("1.9.0", fullManifest, fullFiles);
+    const { home } = await runHook();
+    await publishLayer("1.10.0", fullManifest, {
+      ...fullFiles,
+      "CLAUDE.md": "Use the Acme Books catalog.\n",
+    });
+    await runHookIn(home);
+    await publishLayer("2.0.0", { ...fullManifest, plugins: false }, fullFiles);
+    const rejected = await runHookIn(home);
+    expect(rejected.applied()).toMatchObject({
+      status: "failed",
+      version: "2.0.0",
+    });
+
+    const session = await runHookIn(home, {
+      CLOUD_ARTIFACTS_URL: "http://127.0.0.1:9/",
+    });
+
+    expect(session.applied()).toMatchObject({
+      status: "applied",
+      version: "1.10.0",
+    });
+    expect(session.context).toContain("Applied the installed version 1.10.0");
+    expect(session.context).toEndWith("Use the Acme Books catalog.\n");
   });
 
   test("requires CLOUD_LAYERS_DOMAIN before looking up a local part", async () => {
@@ -910,7 +1080,7 @@ describe("layer.sh", () => {
       "note.md",
       "other/note.md",
     ]);
-    expect(readlinkSync(nested)).toBe(join(first.installed("1.0.0"), kept));
+    expect(lstatSync(nested).isSymbolicLink()).toBe(true);
     expect(readFileSync(nested, "utf8")).toBe(
       `${first.installed("1.0.0")}/notes/templates\n`,
     );
@@ -929,6 +1099,55 @@ describe("layer.sh", () => {
     expect(existsSync(topLevel)).toBe(false);
     expect(readFileSync(join(commands, "other/personal.md"), "utf8")).toBe(
       "# Keep this file\n",
+    );
+  });
+
+  test("expands shared skill and command files separately for each plugin", async () => {
+    const variables = "${CLAUDE_PLUGIN_ROOT}\n${CLAUDE_SKILL_DIR}\n";
+    await publishLayer(
+      "1.0.0",
+      { plugins: [{ path: "plugins/notes" }, { path: "plugins/drafts" }] },
+      {
+        "plugins/notes/skills/jot/SKILL.md": variables,
+        "plugins/notes/skills/jot/reference.md": "# Shared reference\n",
+        "plugins/notes/commands/note.md": variables,
+        "plugins/drafts/skills/outline": { symlink: "../../notes/skills/jot" },
+        "plugins/drafts/commands/shared": { symlink: "../../notes/commands" },
+        "plugins/drafts/commands/draft.md": {
+          symlink: "../../notes/commands/note.md",
+        },
+      },
+    );
+    const first = await runHook();
+    const session = await runHookIn(first.home);
+    const layer = session.installed("1.0.0");
+    const notes = join(layer, "plugins/notes");
+    const drafts = join(layer, "plugins/drafts");
+    const profile = join(session.home, ".claude");
+
+    expect(readFileSync(join(profile, "skills/jot/SKILL.md"), "utf8")).toBe(
+      `${notes}\n${notes}/skills/jot\n`,
+    );
+    expect(readFileSync(join(profile, "skills/outline/SKILL.md"), "utf8")).toBe(
+      `${drafts}\n${drafts}/skills/outline\n`,
+    );
+    expect(
+      readFileSync(join(profile, "skills/outline/reference.md"), "utf8"),
+    ).toBe("# Shared reference\n");
+    expect(readFileSync(join(profile, "commands/note.md"), "utf8")).toBe(
+      `${notes}\n${notes}\n`,
+    );
+    expect(readFileSync(join(profile, "commands/draft.md"), "utf8")).toBe(
+      `${drafts}\n${drafts}\n`,
+    );
+    expect(readFileSync(join(profile, "commands/shared/note.md"), "utf8")).toBe(
+      `${drafts}\n${drafts}\n`,
+    );
+    expect(readFileSync(join(notes, "skills/jot/SKILL.md"), "utf8")).toBe(
+      variables,
+    );
+    expect(readFileSync(join(notes, "commands/note.md"), "utf8")).toBe(
+      variables,
     );
   });
 
