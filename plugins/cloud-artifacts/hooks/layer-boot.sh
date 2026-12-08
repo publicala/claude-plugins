@@ -53,9 +53,19 @@ package=$(field package)
 version=$(field version)
 directory=$(field directory)
 
-# Resolved before the layer's commands join PATH, so none can stand in for them.
-if ! timeout_command=$(command -v timeout) || ! bash_command=$(command -v bash); then
-  printf 'cloud-layers: the boot script of %s %s did not run, since it needs timeout and bash on PATH. The rest of the layer applied.\n' \
+absolute_command() {
+  found=$(command -v "$1") || return 1
+  case "$found" in
+    /*) printf '%s' "$found" ;;
+    *) printf '%s/%s' "$PWD" "$found" ;;
+  esac
+}
+
+# Resolved before the layer's commands join PATH and the script's directory
+# changes. timeout needs --verbose, which marks a stopped script.
+if ! timeout_command=$(absolute_command timeout) || ! bash_command=$(absolute_command bash) ||
+  ! "$timeout_command" --verbose --kill-after=1 5 true >/dev/null 2>&1; then
+  printf 'cloud-layers: the boot script of %s %s did not run, since it needs bash and a timeout with --verbose on PATH. The rest of the layer applied.\n' \
     "$package" "$version" >&2
   exit 2
 fi
@@ -66,6 +76,7 @@ run_directory="$state_directory/boots/$package/$version"
 mkdir -p "${run_directory%/*}" && mkdir "$run_directory" 2>/dev/null || exit 0
 boot_file="$run_directory/boot.json"
 log_file="$run_directory/boot.log"
+runner_file="$run_directory/timeout.log"
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 record_boot() {
@@ -101,10 +112,14 @@ case ":$PATH:" in
   *) boot_path="$bin_directory:$PATH" ;;
 esac
 
+# The script writes to its own log, so timeout's line in runner_file is the
+# only thing there.
 boot_started=$(date +%s)
+# shellcheck disable=SC2016 # The inner bash expands its own arguments.
 (cd "$working_directory" && PATH="$boot_path" LAYER_DIR="$directory" LAYER_VERSION="$version" \
-  exec "$timeout_command" --verbose --kill-after=10 "$limit_seconds" "$bash_command" "$script") \
-  </dev/null >"$log_file" 2>&1
+  exec "$timeout_command" --verbose --kill-after=10 "$limit_seconds" \
+  "$bash_command" -c 'exec "$0" "$1" >"$2" 2>&1' "$bash_command" "$script" "$log_file") \
+  </dev/null >"$runner_file" 2>&1
 exit_code=$?
 seconds=$(($(date +%s) - boot_started))
 finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -116,7 +131,7 @@ fi
 
 # A script can exit 124 on its own, so the line --verbose writes when the
 # limit runs out tells the two apart.
-if grep -q '^timeout: sending signal' "$log_file"; then
+if [ -s "$runner_file" ]; then
   record_boot timed-out "$exit_code" "$finished_at"
   notify "ran past its $limit_seconds-second limit and was stopped"
 fi

@@ -331,9 +331,13 @@ describe("layer-boot.sh", () => {
     });
   });
 
-  test("reports a script that exits 124 within its limit as failed", async () => {
+  test("reports a script that exits 124 within its limit as failed, whatever it prints", async () => {
     const layer = await layerHome();
-    await installRelease(layer, "1.0.0", "sleep 0.6\nexit 124\n");
+    await installRelease(
+      layer,
+      "1.0.0",
+      "echo \"timeout: sending signal TERM to command 'bash'\"\nsleep 0.6\nexit 124\n",
+    );
     await recordApplied(layer, "1.0.0");
 
     const boot = await runBoot(layer, { CLOUD_LAYERS_BOOT_SECONDS: "1" });
@@ -350,7 +354,7 @@ describe("layer-boot.sh", () => {
     await installRelease(
       layer,
       "1.0.0",
-      'echo waiting\nsleep 30\ntouch "$HOME/booted"\n',
+      'printf waiting\nsleep 30\ntouch "$HOME/booted"\n',
     );
     await recordApplied(layer, "1.0.0");
 
@@ -361,6 +365,9 @@ describe("layer-boot.sh", () => {
       `cloud-layers: the boot script of ${PACKAGE} 1.0.0 ran past its 1-second limit and was stopped. The rest of the layer applied.`,
     );
     expect(boot.stderr).not.toContain("waiting");
+    expect(readFileSync(join(layer.run("1.0.0"), "boot.log"), "utf8")).toBe(
+      "waiting",
+    );
     expect(existsSync(join(layer.home, "booted"))).toBe(false);
     expect(bootRecord(layer, "1.0.0")).toMatchObject({
       status: "timed-out",
@@ -403,7 +410,7 @@ describe("layer-boot.sh", () => {
 
     expect(boot.exitCode).toBe(2);
     expect(boot.stderr).toBe(
-      `cloud-layers: the boot script of ${PACKAGE} 1.0.0 did not run, since it needs timeout and bash on PATH. The rest of the layer applied.\n`,
+      `cloud-layers: the boot script of ${PACKAGE} 1.0.0 did not run, since it needs bash and a timeout with --verbose on PATH. The rest of the layer applied.\n`,
     );
     expect(existsSync(join(layer.home, "booted"))).toBe(false);
     expect(existsSync(layer.run("1.0.0"))).toBe(false);
