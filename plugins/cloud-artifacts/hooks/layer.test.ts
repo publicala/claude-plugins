@@ -17,13 +17,18 @@ import {
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import hooks from "./hooks.json";
 
 const HOOK = join(import.meta.dir, "layer.sh");
 const TOKEN = "store-token";
 const PACKAGE = "env-layer-ada";
+const DOMAIN = "acme-books.example";
 
 type Release = { version: string; archive: Uint8Array };
-type Files = Record<string, string | { content: string; executable: true }>;
+type Files = Record<
+  string,
+  string | { content: string; executable: true } | { symlink: string }
+>;
 
 type HookOutput = {
   hookSpecificOutput: {
@@ -70,6 +75,7 @@ function readHookOutput(output: string): {
 }
 
 const releases = new Map<string, Release>();
+const missingArchives = new Set<string>();
 const requests: { path: string; authorization: string | null }[] = [];
 const temporary: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
@@ -119,7 +125,7 @@ beforeAll(() => {
         });
       }
 
-      return file === name
+      return file === name && !missingArchives.has(packageName)
         ? new Response(release.archive)
         : Response.json({ error: "No file." }, { status: 404 });
     },
@@ -130,6 +136,7 @@ afterAll(() => server.stop(true));
 
 afterEach(async () => {
   releases.clear();
+  missingArchives.clear();
   requests.length = 0;
   await Promise.all(
     temporary
@@ -149,27 +156,54 @@ async function publishLayer(
   version: string,
   manifest: object,
   files: Files,
+  packageName = PACKAGE,
+): Promise<void> {
+  await publishPackage(packageName, version, {
+    "manifest.json": JSON.stringify({
+      package: packageName,
+      version,
+      ...manifest,
+    }),
+    ...files,
+  });
+}
+
+async function publishPackage(
+  packageName: string,
+  version: string,
+  files: Files,
 ): Promise<void> {
   const source = await temporaryDirectory();
-  const all: Files = {
-    "manifest.json": JSON.stringify({ package: PACKAGE, version, ...manifest }),
-    ...files,
-  };
 
   await Promise.all(
-    Object.entries(all).map(async ([path, file]) => {
-      const target = join(source, PACKAGE, path);
+    Object.entries(files).map(async ([path, file]) => {
+      const target = join(source, packageName, path);
       await mkdir(join(target, ".."), { recursive: true });
-      await writeFile(target, typeof file === "string" ? file : file.content, {
-        mode: typeof file === "string" ? 0o644 : 0o755,
-      });
+      if (typeof file === "object" && "symlink" in file) {
+        symlinkSync(file.symlink, target);
+      } else {
+        await writeFile(
+          target,
+          typeof file === "string" ? file : file.content,
+          {
+            mode: typeof file === "string" ? 0o644 : 0o755,
+          },
+        );
+      }
     }),
   );
 
   const archive = join(source, "layer.tar.gz");
-  const tar = Bun.spawnSync(["tar", "-czf", archive, "-C", source, PACKAGE]);
+  const tar = Bun.spawnSync([
+    "tar",
+    "-czf",
+    archive,
+    "-C",
+    source,
+    packageName,
+  ]);
   expect(tar.exitCode).toBe(0);
-  releases.set(PACKAGE, { version, archive: readFileSync(archive) });
+  releases.set(packageName, { version, archive: readFileSync(archive) });
 }
 
 const fullManifest = {
@@ -204,25 +238,31 @@ async function homeFor(email: string | null): Promise<string> {
   const home = await temporaryDirectory();
 
   if (email !== null) {
-    await writeFile(
-      join(home, ".claude.json"),
-      JSON.stringify({ oauthAccount: { emailAddress: email } }),
-    );
+    await writeAccount(home, email);
   }
 
   return home;
 }
 
+async function writeAccount(directory: string, email: string): Promise<void> {
+  await writeFile(
+    join(directory, ".claude.json"),
+    JSON.stringify({ oauthAccount: { emailAddress: email } }),
+  );
+}
+
 async function runHookIn(
   home: string,
   environment: Record<string, string> = {},
+  command = ["sh", HOOK],
 ) {
-  const hook = Bun.spawn(["sh", HOOK], {
+  const hook = Bun.spawn(command, {
     stdout: "pipe",
     env: {
       PATH: process.env["PATH"] ?? "",
       HOME: home,
       CLOUD_LAYERS: "1",
+      CLOUD_LAYERS_DOMAIN: DOMAIN,
       CLOUD_ARTIFACTS_URL: `http://127.0.0.1:${server.port}/`,
       CLOUD_ARTIFACTS_TOKEN: TOKEN,
       ...environment,
@@ -348,6 +388,70 @@ describe("layer.sh", () => {
     );
   });
 
+  test("leaves an existing wrapper .new sibling intact", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const bin = join(home, ".local/bin");
+    const sibling = join(bin, "tools.new");
+    await mkdir(bin, { recursive: true });
+    await writeFile(sibling, "Keep this file.\n", { mode: 0o640 });
+    const mode = lstatSync(sibling).mode;
+
+    await runHookIn(home);
+
+    expect(run(join(bin, "tools"))).toBe("tools one two");
+    expect(readFileSync(sibling, "utf8")).toBe("Keep this file.\n");
+    expect(lstatSync(sibling).mode).toBe(mode);
+  });
+
+  test.each(["fresh", "reused"])(
+    "gives shared executables priority and combines hook output in a %s home",
+    async (homeType) => {
+      const shared = "shared-tools";
+      await publishPackage(shared, "1.0.0", {
+        "bin/tools": { content: "#!/bin/sh\necho shared\n", executable: true },
+      });
+      await publishLayer("1.0.0", fullManifest, fullFiles);
+      const home = await homeFor(`ada@${DOMAIN}`);
+      if (homeType === "reused") {
+        await runHookIn(home);
+        expect(run(join(home, ".local/bin/tools"))).toBe("tools one two");
+        requests.length = 0;
+      }
+      const commands = hooks.hooks.SessionStart.flatMap((entry) => entry.hooks);
+      expect(commands).toHaveLength(1);
+      const command = commands[0]?.command ?? "";
+
+      const session = await runHookIn(
+        home,
+        {
+          CLAUDE_PLUGIN_ROOT: join(import.meta.dir, ".."),
+          CLOUD_ARTIFACTS_PACKAGES: shared,
+        },
+        ["sh", "-c", command],
+      );
+
+      expect(session.exitCode).toBe(0);
+      expect(requests.map((request) => request.path)).toEqual([
+        `/v1/${shared}/latest`,
+        `/v1/${shared}/1.0.0/${shared}-v1.0.0-${platform()}.tar.gz`,
+        `/v1/${PACKAGE}/latest`,
+        ...(homeType === "fresh"
+          ? [`/v1/${PACKAGE}/1.0.0/${PACKAGE}-v1.0.0-${platform()}.tar.gz`]
+          : []),
+      ]);
+      expect(run(join(home, ".local/bin/tools"))).toBe("shared");
+      expect(session.context).toStartWith(
+        `cloud-artifacts: ${shared} 1.0.0 installed`,
+      );
+      // Each hook's report keeps its own lines.
+      expect(session.context.split("\n")[0]).not.toContain(PACKAGE);
+      expect(session.context).toContain("so the command tools was not written");
+      expect(session.reloadsSkills).toBe(true);
+      expect(session.applied()["executables"]).toEqual(["tools-php"]);
+    },
+  );
+
   test("a later session reuses the unpacked version and sends CLAUDE.md again", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
@@ -401,6 +505,79 @@ describe("layer.sh", () => {
     });
   });
 
+  test("replaces another account's layer entries and removes them after a latest lookup returns 404", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const { home } = await runHook();
+    const alpha = join(home, ".claude/skills/alpha");
+    const beta = join(home, ".claude/skills/beta");
+    const note = join(home, ".claude/commands/note.md");
+    const tools = join(home, ".local/bin/tools");
+    const php = join(home, ".local/bin/tools-php");
+    const personal = join(home, ".claude/commands/personal.md");
+    await writeFile(personal, "Keep this command.\n");
+    symlinkSync(personal, join(home, ".claude/commands/personal-link.md"));
+    await writeFile(
+      join(home, ".local/bin/personal"),
+      "#!/bin/sh\necho personal\n",
+    );
+    const grace = "env-layer-grace";
+    await publishLayer(
+      "1.0.0",
+      {
+        skills: ["skills/alpha"],
+        plugins: [{ name: "notes", path: "notes" }],
+        bin: [{ name: "tools", run: "bin/tools" }],
+      },
+      {
+        "skills/alpha/SKILL.md": "# Grace's skill\n",
+        "notes/commands/note.md": "# Grace's command\n",
+        "bin/tools": { content: "#!/bin/sh\necho grace\n", executable: true },
+      },
+      grace,
+    );
+    await writeAccount(home, `grace@${DOMAIN}`);
+
+    const switched = await runHookIn(home);
+
+    expect(switched.applied()).toMatchObject({
+      status: "applied",
+      package: grace,
+      skills: ["alpha"],
+      commands: ["note.md"],
+      executables: ["tools"],
+      skipped: [],
+    });
+    expect(readFileSync(join(alpha, "SKILL.md"), "utf8")).toBe(
+      "# Grace's skill\n",
+    );
+    expect(readFileSync(note, "utf8")).toBe("# Grace's command\n");
+    expect(run(tools)).toBe("grace");
+    expect(existsSync(beta)).toBe(false);
+    expect(existsSync(php)).toBe(false);
+
+    releases.delete(grace);
+    const unpublished = await runHookIn(home);
+
+    expect(unpublished.applied()).toMatchObject({
+      status: "none",
+      package: grace,
+    });
+    expect(unpublished.context).toBe("");
+    expect(unpublished.reloadsSkills).toBe(true);
+    expect([alpha, note, tools].map((path) => existsSync(path))).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(readFileSync(personal, "utf8")).toBe("Keep this command.\n");
+    expect(readlinkSync(join(home, ".claude/commands/personal-link.md"))).toBe(
+      personal,
+    );
+    expect(readFileSync(join(home, ".local/bin/personal"), "utf8")).toContain(
+      "echo personal",
+    );
+  });
+
   test("applies the installed version when the store cannot answer", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
@@ -419,30 +596,91 @@ describe("layer.sh", () => {
     });
   });
 
-  test("applies no layer to an account outside CLOUD_LAYERS_DOMAIN", async () => {
+  test("uses the cached layer when the release archive returns 404", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
+    const first = await runHook();
+    await publishLayer("2.0.0", {}, {});
+    missingArchives.add(PACKAGE);
+    requests.length = 0;
 
-    const session = await runHook({ CLOUD_LAYERS_DOMAIN: "example.org" });
+    const fallback = await runHookIn(first.home);
 
-    expect(session.context).toBe("");
-    expect(requests).toEqual([]);
-    expect(session.applied()).toMatchObject({ status: "none", id: "" });
+    expect(requests.map((request) => request.path)).toEqual([
+      `/v1/${PACKAGE}/latest`,
+      `/v1/${PACKAGE}/2.0.0/${PACKAGE}-v2.0.0-${platform()}.tar.gz`,
+    ]);
+    expect(fallback.context).toContain("Applied the installed version 1.0.0");
+    expect(fallback.context).toContain(
+      "Answer Acme Books questions in Spanish.",
+    );
+    expect(fallback.applied()).toMatchObject({
+      status: "applied",
+      version: "1.0.0",
+    });
+    expect(run(join(first.home, ".local/bin/tools"))).toBe("tools one two");
   });
 
-  test("reads the account from CLAUDE_CONFIG_DIR", async () => {
+  test("requires CLOUD_LAYERS_DOMAIN before looking up a local part", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
-    const home = await homeFor(null);
-    const config = await temporaryDirectory();
-    await writeFile(
-      join(config, ".claude.json"),
-      JSON.stringify({
-        oauthAccount: { emailAddress: "ada@acme-books.example" },
-      }),
+    const allowed = await homeFor(`ada@${DOMAIN}`);
+    const other = await homeFor("ada@example.org");
+
+    const sessions = await Promise.all(
+      [allowed, other].map((home) =>
+        runHookIn(home, { CLOUD_LAYERS_DOMAIN: "" }),
+      ),
     );
+    for (const session of sessions) {
+      expect(session.applied()).toMatchObject({
+        status: "none",
+        id: "",
+        report: [
+          "cloud-layers: CLOUD_LAYERS_DOMAIN is required, so no layer was applied",
+        ],
+      });
+      expect(existsSync(join(session.home, ".local/bin/tools"))).toBe(false);
+    }
+
+    expect(requests).toEqual([]);
+  });
+
+  test("clears the layer when the same local part signs in from a different domain", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const first = await runHook();
+    await writeAccount(first.home, "ada@example.org");
+    requests.length = 0;
+
+    const session = await runHookIn(first.home);
+
+    expect(requests).toEqual([]);
+    expect(session.applied()).toMatchObject({
+      status: "none",
+      id: "",
+      report: [
+        "cloud-layers: the Claude account is outside CLOUD_LAYERS_DOMAIN, so no layer was applied",
+      ],
+    });
+    expect(existsSync(join(first.home, ".local/bin/tools"))).toBe(false);
+    expect(existsSync(join(first.home, ".claude/skills/alpha"))).toBe(false);
+    expect(existsSync(join(first.home, ".claude/commands/note.md"))).toBe(
+      false,
+    );
+  });
+
+  test("uses CLAUDE_CONFIG_DIR for the account, skills and commands", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const home = await homeFor(`grace@${DOMAIN}`);
+    const config = await temporaryDirectory();
+    await writeAccount(config, `ada@${DOMAIN}`);
 
     const session = await runHookIn(home, { CLAUDE_CONFIG_DIR: config });
 
     expect(session.applied()).toMatchObject({ status: "applied", id: "ada" });
+    expect(lstatSync(join(config, "skills/alpha")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(config, "commands/note.md")).isSymbolicLink()).toBe(
+      true,
+    );
+    expect(existsSync(join(home, ".claude"))).toBe(false);
   });
 
   test("reports an account it cannot name a layer for", async () => {
@@ -516,6 +754,182 @@ describe("layer.sh", () => {
       "the command evil runs 'repos/../../../../bin/sh', which is not a file of the package",
     );
     expect(existsSync(join(session.home, ".local/bin/evil"))).toBe(false);
+  });
+
+  test("skips manifest paths and discovered entries that resolve outside the package", async () => {
+    const outside = await temporaryDirectory();
+    const markdown = join(outside, "outside.md");
+    const script = join(outside, "outside.sh");
+    const instructions = "Outside instructions for ${CLAUDE_PLUGIN_ROOT}.\n";
+    await writeFile(markdown, instructions);
+    await writeFile(script, "#!/bin/sh\necho outside\n", { mode: 0o755 });
+    await writeFile(join(outside, "SKILL.md"), instructions);
+    await publishLayer(
+      "1.0.0",
+      {
+        skills: ["linked-skills", "skills"],
+        plugins: [{ path: "linked-plugin" }, { path: "notes" }],
+        bin: [{ name: "outside", run: "bin/linked" }],
+        claude_md: "linked-instructions.md",
+        boot: "linked-boot.sh",
+      },
+      {
+        "linked-skills": { symlink: outside },
+        "linked-plugin": { symlink: outside },
+        "linked-instructions.md": { symlink: markdown },
+        "linked-boot.sh": { symlink: script },
+        "bin/linked": { symlink: script },
+        "skills/linked-skill": { symlink: outside },
+        "skills/file-link/SKILL.md": { symlink: markdown },
+        "skills/safe/SKILL.md": "# Safe skill\n",
+        "notes/skills": { symlink: outside },
+        "notes/commands/linked-folder": { symlink: outside },
+        "notes/commands/topic/file-link.md": { symlink: markdown },
+        "notes/commands/topic/safe.md": "# Safe command\n",
+      },
+    );
+
+    const session = await runHook();
+    const applied = session.applied();
+
+    expect(applied).toMatchObject({
+      status: "applied",
+      skills: ["safe"],
+      commands: ["topic/safe.md"],
+      executables: [],
+      claude_md_characters: 0,
+    });
+    for (const path of [
+      "'linked-skills'",
+      "'linked-plugin'",
+      "'linked-instructions.md'",
+      "'linked-boot.sh'",
+      "'bin/linked'",
+      "'skills/linked-skill'",
+      "'skills/file-link'",
+      "'notes/skills'",
+      "'notes/commands/linked-folder'",
+      "'notes/commands/topic/file-link.md'",
+    ]) {
+      expect(applied["skipped"]).toContainEqual(expect.stringContaining(path));
+    }
+    expect(session.context).not.toContain("Outside instructions");
+    expect(readFileSync(markdown, "utf8")).toBe(instructions);
+    expect(readFileSync(join(outside, "SKILL.md"), "utf8")).toBe(instructions);
+  });
+
+  test("refuses a package directory that links outside the layers home", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const layer = join(home, ".local/share/cloud-layers", PACKAGE);
+    const outside = await temporaryDirectory();
+    await writeFile(
+      join(outside, "manifest.json"),
+      JSON.stringify({ claude_md: "CLAUDE.md" }),
+    );
+    await writeFile(join(outside, "CLAUDE.md"), "Outside instructions.\n");
+    await mkdir(layer, { recursive: true });
+    symlinkSync(outside, join(layer, "1.0.0"));
+
+    const session = await runHookIn(home);
+
+    expect(session.applied()["status"]).toBe("failed");
+    expect(session.context).toContain("resolves outside the package");
+    expect(session.context).not.toContain("Outside instructions.");
+  });
+
+  test.each([
+    ["skills", { skills: [...fullManifest.skills, 10] }],
+    [
+      "plugins",
+      { plugins: [...fullManifest.plugins, "bad", { path: "extra" }] },
+    ],
+    ["bin", { bin: [...fullManifest.bin, { name: "bad", run: true }] }],
+    ["bin", { bin: [{ name: "tools", run: "bin/tools", with: ["php"] }] }],
+    ["claude_md", { claude_md: ["CLAUDE.md"] }],
+    ["boot", { boot: { run: "boot.sh" } }],
+  ])(
+    "keeps all previous entries when the new manifest has invalid %s",
+    async (section, changes) => {
+      await publishLayer("1.0.0", fullManifest, fullFiles);
+      const { home } = await runHook();
+      const previous = (path: string) => join(home, path);
+      const alpha = previous(".claude/skills/alpha");
+      const note = previous(".claude/commands/note.md");
+      const tools = previous(".local/bin/tools");
+      const before = [
+        readlinkSync(alpha),
+        readlinkSync(note),
+        readFileSync(tools, "utf8"),
+      ];
+      await publishLayer(
+        "2.0.0",
+        { ...fullManifest, ...changes },
+        { ...fullFiles, "extra/commands/new.md": "# New command\n" },
+      );
+
+      const invalid = await runHookIn(home);
+
+      expect(invalid.applied()).toMatchObject({
+        status: "failed",
+        version: "2.0.0",
+      });
+      expect(invalid.context).toContain(`invalid ${section}`);
+      expect(invalid.reloadsSkills).toBe(false);
+      expect([
+        readlinkSync(alpha),
+        readlinkSync(note),
+        readFileSync(tools, "utf8"),
+      ]).toEqual(before);
+      expect(existsSync(previous(".claude/commands/new.md"))).toBe(false);
+      expect(invalid.context).not.toContain("Instructions from");
+    },
+  );
+
+  test("links and cleans up nested plugin commands by their relative paths", async () => {
+    const manifest = { plugins: [{ path: "notes" }] };
+    const kept = "notes/commands/guides/internal/note.md";
+    await publishLayer("1.0.0", manifest, {
+      [kept]: "${CLAUDE_PLUGIN_ROOT}/templates\n",
+      "notes/commands/other/note.md": "# Drop this command\n",
+      "notes/commands/note.md": "# Top-level command\n",
+      "notes/commands/linked/note.md": "# A command under a directory link\n",
+    });
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const outside = await temporaryDirectory();
+    const commands = join(home, ".claude/commands");
+    await mkdir(commands, { recursive: true });
+    symlinkSync(outside, join(commands, "linked"));
+    const first = await runHookIn(home);
+    const nested = join(commands, "guides/internal/note.md");
+    const dropped = join(commands, "other/note.md");
+    const topLevel = join(commands, "note.md");
+
+    expect(first.applied()["commands"]).toEqual([
+      "guides/internal/note.md",
+      "note.md",
+      "other/note.md",
+    ]);
+    expect(readlinkSync(nested)).toBe(join(first.installed("1.0.0"), kept));
+    expect(readFileSync(nested, "utf8")).toBe(
+      `${first.installed("1.0.0")}/notes/templates\n`,
+    );
+    expect(existsSync(join(outside, "note.md"))).toBe(false);
+    expect(readlinkSync(join(commands, "linked"))).toBe(outside);
+    expect(existsSync(dropped)).toBe(true);
+    expect(existsSync(topLevel)).toBe(true);
+    await writeFile(join(commands, "other/personal.md"), "# Keep this file\n");
+    await publishLayer("2.0.0", manifest, { [kept]: "# Updated command\n" });
+
+    const upgrade = await runHookIn(home);
+
+    expect(upgrade.applied()["commands"]).toEqual(["guides/internal/note.md"]);
+    expect(readFileSync(nested, "utf8")).toBe("# Updated command\n");
+    expect(existsSync(dropped)).toBe(false);
+    expect(existsSync(topLevel)).toBe(false);
+    expect(readFileSync(join(commands, "other/personal.md"), "utf8")).toBe(
+      "# Keep this file\n",
+    );
   });
 
   test("puts the bin directory on the session's PATH", async () => {

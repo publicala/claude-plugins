@@ -6,9 +6,13 @@
 [ -n "${CLOUD_ARTIFACTS_URL:-}" ] || exit 0
 [ -n "${CLOUD_ARTIFACTS_PACKAGES:-}" ] || exit 0
 
-# shellcheck source=store.sh
 # The hook runs this file by its full path, so $0 names its directory.
+# shellcheck source=store.sh
 . "${0%/*}/store.sh"
+# shellcheck source=layer-ownership.sh
+. "${0%/*}/layer-ownership.sh"
+
+prefer_shared_executables=${1:-}
 
 # The environment's network secret replaces this placeholder on the way out,
 # so the real token never enters the session.
@@ -79,7 +83,8 @@ link_package() {
     [ -f "$executable" ] && [ -x "$executable" ] || continue
     target="$bin_directory/$(basename "$executable")"
 
-    if [ -e "$target" ] && [ ! -L "$target" ]; then
+    if [ -e "$target" ] && [ ! -L "$target" ] &&
+      ! { [ "$prefer_shared_executables" = --prefer-shared-executables ] && is_layer_wrapper "$target"; }; then
       report "$package: $target exists and is not a link, so it was not replaced"
     else
       ln -sfn "$executable" "$target"

@@ -51,13 +51,23 @@ store_detect_platform() {
 # The caller checks the package name first: lowercase letters, digits and
 # hyphens, not starting with a hyphen, since it becomes a URL path segment
 # and a folder name. On success it sets store_version, store_destination and
-# store_downloaded. On failure it sets store_problem and returns 1.
+# store_downloaded. On failure it sets store_problem and returns 1, and
+# store_latest_missing is true when the store has no release of the package.
 store_install() {
   store_package=$1
   store_root=$2
   store_downloaded=false
+  store_latest_missing=false
 
-  if ! store_manifest=$(store_fetch "$store_url/v1/$store_package/latest" 2>&1); then
+  store_latest_result=0
+  store_latest_response=$(store_fetch --write-out '\n%{http_code}' "$store_url/v1/$store_package/latest" 2>&1) || store_latest_result=$?
+  store_newline='
+'
+  store_latest_status=${store_latest_response##*"$store_newline"}
+  store_manifest=${store_latest_response%"$store_newline"*}
+
+  if [ "$store_latest_result" -ne 0 ]; then
+    [ "$store_latest_status" != 404 ] || store_latest_missing=true
     store_problem="$store_package: unable to read the latest release from the store: $store_manifest"
     return 1
   fi
