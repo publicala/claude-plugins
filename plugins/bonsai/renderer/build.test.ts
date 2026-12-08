@@ -1504,7 +1504,7 @@ describe("guard build", () => {
       },
     ]);
     expect(page.run.branch).toBe("main");
-    expect(page.run.repos).toEqual({ books: "https://github.com/acme/books" });
+    expect(page.run.repos).toEqual(["https://github.com/acme/books"]);
     expect(page.notNow.map((item) => item.id)).toEqual([
       MONEY,
       "import-queue-unnamed",
@@ -1530,6 +1530,30 @@ describe("guard build", () => {
     expect(
       (await build(data, EXAMPLE)).changes.map((change) => change.repo),
     ).toEqual(["shop", "books", "books", "books", "books"]);
+  });
+
+  test("names a repository with its owner when two of a round share the name", async () => {
+    const data = await guardData();
+    for (const quoted of changeIn(data.changes, USERS).caught.quotes) {
+      quoted.url = "https://github.com/other/books/pull/9#discussion_r1";
+    }
+    const page = await build(data, EXAMPLE);
+
+    expect(page.changes.map((change) => change.repo)).toEqual([
+      "acme/books",
+      "acme/books",
+      "acme/books",
+      "other/books",
+      "acme/books",
+    ]);
+    expect(changeIn(page.changes, USERS).caught).toMatchObject({
+      quotes: [{ pr: "other/books#9" }],
+    });
+    expect(page.none.map((row) => row.pr)).toContain("acme/books#57");
+    expect(page.run.repos).toEqual([
+      "https://github.com/acme/books",
+      "https://github.com/other/books",
+    ]);
   });
 
   test("names no repository when no thread link holds one", async () => {
@@ -3058,7 +3082,7 @@ describe("guard page", () => {
   test("links a pull request that a text names", async () => {
     const data = await guardData();
     changeIn(data.changes, TOTAL).cost.falsePositives =
-      "None. shop#4 is no repository of this round, and `books#9` is.";
+      "None. shop#4 is no repository of this round, `books#9` is, and acme/books#10 names it in full.";
     const { window, document, errors } = await openPage(
       await build(data, EXAMPLE),
     );
@@ -3070,7 +3094,35 @@ describe("guard page", () => {
       ).map((link) => [link.textContent, link.getAttribute("href")]),
     ).toEqual([
       ["books#9", "https://github.com/acme/books/pull/9"],
+      ["acme/books#10", "https://github.com/acme/books/pull/10"],
       ["books#61", "https://github.com/acme/books/pull/61"],
+    ]);
+    await window.happyDOM.close();
+  });
+
+  test("links a pull request by its owner when two repositories share the name", async () => {
+    const data = await guardData();
+    for (const quoted of changeIn(data.changes, USERS).caught.quotes) {
+      quoted.url = "https://github.com/other/books/pull/9#discussion_r1";
+    }
+    changeIn(data.changes, TOTAL).cost.falsePositives =
+      "None. See other/books#9 and acme/books#12.";
+    const { window, document, errors } = await openPage(
+      await build(data, EXAMPLE),
+    );
+
+    expect(errors).toEqual([]);
+    expect(document.querySelector(`#card-${USERS} .g-repo`)?.textContent).toBe(
+      "other/books",
+    );
+    // The overlap row's bare "books#61" could be either repository, so it stays text.
+    expect(
+      Array.from(
+        document.querySelectorAll(`#card-${TOTAL} .g-folds .kv a`),
+      ).map((link) => [link.textContent, link.getAttribute("href")]),
+    ).toEqual([
+      ["other/books#9", "https://github.com/other/books/pull/9"],
+      ["acme/books#12", "https://github.com/acme/books/pull/12"],
     ]);
     await window.happyDOM.close();
   });

@@ -47,8 +47,8 @@ export interface Run {
   prs?: string;
   /** Guard runs: the default branch the checks ran on. */
   branch?: string;
-  /** Guard runs: each repository a link of the round names, with its web address. */
-  repos?: Record<string, string>;
+  /** Guard runs: the web address of each repository a link of the round names. */
+  repos?: string[];
   status?: RunStatus;
 }
 

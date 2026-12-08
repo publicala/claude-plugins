@@ -256,7 +256,6 @@ interface PageChange extends JsonObject {
   lane: Lane;
   /** Guard runs: the repository the guardrail lands in. */
   repo?: string | null;
-  caught?: PageCaught;
   group?: unknown;
   edits: PageEdit[];
   evidence: PageEvidence[];
@@ -273,8 +272,8 @@ export interface Page {
     waiting: unknown;
     waitingTokens: unknown;
     channel: (typeof CHANNELS)[number];
-    /** Each repository a link of the round names, with its web address. */
-    repos: Record<string, string>;
+    /** The web address of each repository a link of the round names. */
+    repos: string[];
   };
   files: PageFile[];
   groups: PageGroup[];
@@ -326,17 +325,14 @@ interface PageCostRow {
   lead: string | null;
 }
 
-type PageNotNow = JsonObject & {
-  id: string;
-  threads: string[];
-  repo: string | null;
-};
+type PageNotNow = JsonObject & { id: string; repo: string | null };
 
 interface ChangeContext {
   groups: Map<string, PageGroup>;
   files: Map<string, LoadedFile>;
   root: string;
   editor: Editor | null;
+  repositories: RepositoryNames;
 }
 
 interface LoadedFile {
@@ -997,43 +993,74 @@ function resolveChange(change: JsonObject, context: ChangeContext): PageChange {
   };
 }
 
-/** The repository's address, its name and the number in a pull request link. */
-const PULL_REQUEST_LINK = /^(https?:\/\/[^/]+\/[^/]+\/([^/]+))\/pull\/(\d+)/;
+/** A repository's web address and the number in a pull request link. */
+const PULL_REQUEST_LINK = /^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/pull\/(\d+)/;
 
-interface PullRequest {
-  /** The repository's web address, which every pull request link of it opens with. */
-  home: string;
-  repo: string;
-  reference: string;
+/** What the page calls each repository of the round, by its web address. */
+type RepositoryNames = ReadonlyMap<string, string>;
+
+/**
+ * Every pull request link in the round's data, read before the data
+ * is checked, so each repository has its name when a card is built.
+ */
+function pullRequestLinks(value: unknown): string[] {
+  if (typeof value === "string") {
+    return PULL_REQUEST_LINK.test(value) ? [value] : [];
+  }
+
+  if (Array.isArray(value)) {
+    const items: unknown[] = value;
+
+    return items.flatMap(pullRequestLinks);
+  }
+
+  return isRecord(value) ? Object.values(value).flatMap(pullRequestLinks) : [];
+}
+
+/** The last parts of a repository's address: its name, then its owner, then its host. */
+const ending = (home: string, parts: number): string =>
+  home.split("/").slice(-parts).join("/");
+
+/**
+ * A repository goes by its name ("books"). When two of a round share
+ * the name, each takes its owner in front ("acme/books"), so a card
+ * and a pull request never read as the other repository's.
+ */
+function repositoryNames(links: readonly string[]): RepositoryNames {
+  const homes = [
+    ...new Set(
+      links.flatMap((link) => PULL_REQUEST_LINK.exec(link)?.[1] ?? []),
+    ),
+  ];
+  return new Map(
+    homes.map((home) => {
+      const parts =
+        [1, 2].find((count) =>
+          homes.every(
+            (other) =>
+              other === home || ending(other, count) !== ending(home, count),
+          ),
+        ) ?? 3;
+
+      return [home, ending(home, parts)];
+    }),
+  );
 }
 
 /**
  * A pull request as GitHub writes it across repositories, "books#57",
  * so a card of a run over several repositories says which one it means.
  */
-function pullRequestIn(url: string): PullRequest | null {
-  const [, home, repo, number] = PULL_REQUEST_LINK.exec(url) ?? [];
+function pullRequestIn(
+  url: string,
+  repositories: RepositoryNames,
+): { repo: string; reference: string } | null {
+  const [, home, number] = PULL_REQUEST_LINK.exec(url) ?? [];
+  const repo = home === undefined ? undefined : repositories.get(home);
 
-  return home !== undefined && repo !== undefined && number !== undefined
-    ? { home, repo, reference: `${repo}#${number}` }
+  return repo !== undefined && number !== undefined
+    ? { repo, reference: `${repo}#${number}` }
     : null;
-}
-
-/**
- * Where each repository of the round lives, so the page links
- * a pull request that a text names as "books#61".
- */
-function repositoryHomes(links: readonly unknown[]): Record<string, string> {
-  const homes = new Map<string, string>();
-
-  for (const link of links) {
-    const pullRequest = isWebUrl(link) ? pullRequestIn(link) : null;
-    if (pullRequest !== null && !homes.has(pullRequest.repo)) {
-      homes.set(pullRequest.repo, pullRequest.home);
-    }
-  }
-
-  return Object.fromEntries(homes);
 }
 
 function listNames(names: readonly string[]): string {
@@ -1048,6 +1075,7 @@ function resolveRepo(
   owner: string,
   value: unknown,
   threads: readonly string[],
+  repositories: RepositoryNames,
 ): string | null {
   ensure(
     isOptionalText(value),
@@ -1059,7 +1087,9 @@ function resolveRepo(
   }
 
   const linked = [
-    ...new Set(threads.flatMap((url) => pullRequestIn(url)?.repo ?? [])),
+    ...new Set(
+      threads.flatMap((url) => pullRequestIn(url, repositories)?.repo ?? []),
+    ),
   ];
   ensure(
     linked.length <= 1,
@@ -1150,7 +1180,11 @@ function resolveGuardrail(owner: string, value: unknown): PageGuardrail {
   };
 }
 
-function resolveCaught(owner: string, value: unknown): PageCaught {
+function resolveCaught(
+  owner: string,
+  value: unknown,
+  repositories: RepositoryNames,
+): PageCaught {
   ensure(
     isRecord(value),
     `${owner} needs "caught": the review quotes that flagged the mistake.`,
@@ -1182,7 +1216,7 @@ function resolveCaught(owner: string, value: unknown): PageCaught {
       reviewer: item.reviewer,
       text: item.text,
       url: item.url,
-      pr: pullRequestIn(item.url)?.reference ?? null,
+      pr: pullRequestIn(item.url, repositories)?.reference ?? null,
     };
   });
 
@@ -1444,11 +1478,12 @@ function resolveCandidate(
     `${owner} needs "alternative" as text, or left out.`,
   );
 
-  const caught = resolveCaught(owner, candidate.caught);
+  const caught = resolveCaught(owner, candidate.caught, context.repositories);
   const repo = resolveRepo(
     owner,
     candidate.repo,
     caught.quotes.map((item) => item.url),
+    context.repositories,
   );
   const why = resolveWhy(owner, candidate.why, caught.count);
   const mistake = resolveMistake(owner, candidate.mistake);
@@ -1634,6 +1669,7 @@ function indexNextItems(next: JsonObject[]): Set<string> {
 function resolveNotNow(
   entries: JsonObject[],
   changes: PageChange[],
+  repositories: RepositoryNames,
 ): PageNotNow[] {
   const items = entries.map((item) => {
     ensure(
@@ -1654,7 +1690,12 @@ function resolveNotNow(
       ...item,
       id: item.id,
       threads,
-      repo: resolveRepo(`Not-now candidate '${item.id}'`, item.repo, threads),
+      repo: resolveRepo(
+        `Not-now candidate '${item.id}'`,
+        item.repo,
+        threads,
+        repositories,
+      ),
     };
   });
   ensureUniqueIds(items, '"notNow"');
@@ -1669,7 +1710,10 @@ function resolveNotNow(
   return items;
 }
 
-function validateNone(rows: JsonObject[]): JsonObject[] {
+function validateNone(
+  rows: JsonObject[],
+  repositories: RepositoryNames,
+): JsonObject[] {
   for (const row of rows) {
     ensure(
       isFilledString(row.finding) && isFilledString(row.verdict),
@@ -1683,7 +1727,9 @@ function validateNone(rows: JsonObject[]): JsonObject[] {
 
   return rows.map((row) => ({
     ...row,
-    pr: isWebUrl(row.url) ? (pullRequestIn(row.url)?.reference ?? null) : null,
+    pr: isWebUrl(row.url)
+      ? (pullRequestIn(row.url, repositories)?.reference ?? null)
+      : null,
   }));
 }
 
@@ -1998,6 +2044,12 @@ export async function build(
     skill,
   );
   const groups = resolveGroups(listOfObjects(data.groups, "groups"));
+  const repositories =
+    skill === "guard"
+      ? repositoryNames(
+          pullRequestLinks([data.changes, data.notNow, data.none]),
+        )
+      : new Map<string, string>();
   const changes = resolveChanges(
     listOfObjects(data.changes, "changes"),
     skill,
@@ -2006,9 +2058,14 @@ export async function build(
       files,
       root,
       editor,
+      repositories,
     },
   );
-  const notNow = resolveNotNow(listOfObjects(data.notNow, "notNow"), changes);
+  const notNow = resolveNotNow(
+    listOfObjects(data.notNow, "notNow"),
+    changes,
+    repositories,
+  );
   if (skill === "guard") {
     ensureEveryCardNamesItsRepo([
       ...changes.map((change) => ({
@@ -2045,15 +2102,6 @@ export async function build(
     notNow: new Set(notNow.map((item) => item.id)),
   });
 
-  const none = validateNone(listOfObjects(data.none, "none"));
-  const repos = repositoryHomes([
-    ...changes
-      .flatMap((change) => change.caught?.quotes ?? [])
-      .map((quoted) => quoted.url),
-    ...notNow.flatMap((item) => item.threads),
-    ...none.map((row) => row.url),
-  ]);
-
   const usedGroups = new Set(changes.map((change) => change.group));
   for (const groupId of groups.keys()) {
     ensure(
@@ -2074,7 +2122,7 @@ export async function build(
       waiting,
       waitingTokens,
       channel,
-      repos,
+      repos: [...repositories.keys()],
     },
     files: [...files.values()].map((file) => file.page),
     groups: [...groups.values()],
@@ -2084,7 +2132,7 @@ export async function build(
     next,
     ship: data.ship ?? null,
     notNow,
-    none,
+    none: validateNone(listOfObjects(data.none, "none"), repositories),
   };
 }
 

@@ -358,16 +358,22 @@ const redraftHtml = (c: Change) =>
 /* ---------- guard candidates ---------- */
 const ext = (href: string, text: string) =>
   `<a href="${esc(href)}" target="_blank" rel="noopener">${text}</a>`;
-const REPOS = run.repos ?? {};
-/* A pull request a text names as "books#61" links to it, when a thread
-   link of the round names its repository. */
+const REPOS = run.repos ?? [];
+/* The address of the repository a text names, as "books" or "acme/books".
+   A name that two repositories of the round share names neither. */
+const repoHome = (name: string) => {
+  const homes = REPOS.filter((home) => home.endsWith(`/${name}`));
+  return homes.length === 1 ? homes[0] : undefined;
+};
+/* A pull request a text names as "books#61" links to it, when a link
+   of the round names its repository. */
 const linkRefs = (html: string) =>
   html.replace(
-    /(?<![\w/#.-])([\w.-]+)#(\d+)\b/g,
-    (ref, repo: string, number: string) =>
-      Object.hasOwn(REPOS, repo)
-        ? ext(`${REPOS[repo] ?? ""}/pull/${number}`, ref)
-        : ref,
+    /(?<![\w/#.-])((?:[\w.-]+\/)*[\w.-]+)#(\d+)\b/g,
+    (ref, name: string, number: string) => {
+      const home = repoHome(name);
+      return home ? ext(`${home}/pull/${number}`, ref) : ref;
+    },
   );
 /* Prose of a guard page, with its pull requests linked. */
 const told = (text: Text) => linkRefs(prose(text));
