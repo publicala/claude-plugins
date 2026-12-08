@@ -6,14 +6,18 @@
 [ -n "${CLOUD_ARTIFACTS_URL:-}" ] || exit 0
 [ -n "${CLOUD_ARTIFACTS_PACKAGES:-}" ] || exit 0
 
+# shellcheck source=store.sh
+# The hook runs this file by its full path, so $0 names its directory.
+. "${0%/*}/store.sh"
+
 # The environment's network secret replaces this placeholder on the way out,
 # so the real token never enters the session.
-token="${CLOUD_ARTIFACTS_TOKEN:-network-secret}"
-store="${CLOUD_ARTIFACTS_URL%/}"
+store_token="${CLOUD_ARTIFACTS_TOKEN:-network-secret}"
+store_url="${CLOUD_ARTIFACTS_URL%/}"
 install_root="${CLOUD_ARTIFACTS_HOME:-$HOME/.local/share/cloud-artifacts}"
 skills_directory="$HOME/.claude/skills"
 # Stays under the hook's 120 s timeout, which discards all output when it fires.
-deadline=$(($(date +%s) + ${CLOUD_ARTIFACTS_BUDGET_SECONDS:-100}))
+store_deadline=$(($(date +%s) + ${CLOUD_ARTIFACTS_BUDGET_SECONDS:-100}))
 bin_directory="$HOME/.local/bin"
 
 report_file=$(mktemp) || exit 0
@@ -48,48 +52,6 @@ add_bin_directory_to_path() {
   # $PATH expands when the session sources the file.
   # shellcheck disable=SC2016
   printf 'export PATH="%s:$PATH"\n' "$bin_directory" >>"$CLAUDE_ENV_FILE"
-}
-
-detect_platform() {
-  case "$(uname -s)" in
-    Linux) system=linux ;;
-    Darwin) system=macos ;;
-    *) return 1 ;;
-  esac
-
-  case "$(uname -m)" in
-    x86_64 | amd64) machine=x86_64 ;;
-    aarch64 | arm64) machine=arm64 ;;
-    *) return 1 ;;
-  esac
-
-  printf '%s-%s\n' "$system" "$machine"
-}
-
-seconds_left() {
-  echo $((deadline - $(date +%s)))
-}
-
-# curl treats --max-time 0 as no limit, so an exhausted budget refuses the
-# request instead.
-fetch() {
-  remaining=$(seconds_left)
-
-  if [ "$remaining" -lt 1 ]; then
-    echo "the install ran out of its time budget"
-    return 1
-  fi
-
-  curl --fail --silent --show-error --location --max-time "$remaining" \
-    --header "Authorization: Bearer $token" "$@"
-}
-
-file_sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
-  else
-    shasum -a 256 "$1" | cut -d' ' -f1
-  fi
 }
 
 # Links the package's skill and executables. A real directory or file
@@ -161,75 +123,18 @@ install_package() {
       ;;
   esac
 
-  if ! manifest=$(fetch "$store/v1/$package/latest" 2>&1); then
-    report "$package: unable to read the latest release from the store: $manifest"
+  if ! store_install "$package" "$install_root"; then
+    report "$store_problem"
     return 0
   fi
 
-  version=$(printf '%s' "$manifest" | jq -r '.version // empty')
-  entry=$(printf '%s' "$manifest" | jq -c --arg platform "$platform" \
-    'first(.files[]? | select(.platform == $platform)) // empty')
+  link_package "$package" "$store_destination"
 
-  if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-    report "$package: the store's manifest has no valid version"
-    return 0
+  if [ "$store_downloaded" = true ]; then
+    report "$package $store_version installed at $store_destination"
+  else
+    report "$package $store_version ready at $store_destination"
   fi
-
-  if [ -z "$entry" ]; then
-    report "$package $version: no build for $platform"
-    return 0
-  fi
-
-  name=$(printf '%s' "$entry" | jq -r '.name')
-  sha256=$(printf '%s' "$entry" | jq -r '.sha256')
-  destination="$install_root/$package/$version"
-
-  case "$name" in
-    '' | */* | .*)
-      report "$package $version: the manifest names an invalid file '$name'"
-      return 0
-      ;;
-  esac
-
-  if [ -d "$destination" ]; then
-    link_package "$package" "$destination"
-    report "$package $version ready at $destination"
-    return 0
-  fi
-
-  work=$(mktemp -d) || return 0
-  archive="$work/$name"
-
-  if ! error=$(fetch --output "$archive" "$store/v1/$package/$version/$name" 2>&1); then
-    report "$package $version: download failed: $error"
-    rm -rf "$work"
-    return 0
-  fi
-
-  if [ "$(file_sha256 "$archive")" != "$sha256" ]; then
-    report "$package $version: $name does not match the manifest's sha256, so it was not installed"
-    rm -rf "$work"
-    return 0
-  fi
-
-  mkdir -p "$work/extract"
-
-  if ! tar -xzf "$archive" -C "$work/extract" || [ ! -d "$work/extract/$package" ]; then
-    report "$package $version: $name has no top-level $package directory"
-    rm -rf "$work"
-    return 0
-  fi
-
-  if ! mkdir -p "$install_root/$package" || ! mv "$work/extract/$package" "$destination"; then
-    report "$package $version: unable to move the package into $destination"
-    rm -rf "$work"
-    return 0
-  fi
-
-  rm -rf "$work"
-
-  link_package "$package" "$destination"
-  report "$package $version installed at $destination"
 }
 
 install_packages() {
@@ -238,13 +143,13 @@ install_packages() {
     return 0
   fi
 
-  if ! platform=$(detect_platform); then
+  if ! store_platform=$(store_detect_platform); then
     report "unsupported platform $(uname -s) $(uname -m), so nothing was installed"
     return 0
   fi
 
   for package in $(printf '%s' "$CLOUD_ARTIFACTS_PACKAGES" | tr ',' ' '); do
-    if [ "$(seconds_left)" -lt 5 ]; then
+    if [ "$(store_seconds_left)" -lt 5 ]; then
       report "$package: skipped, the install ran out of its time budget"
       continue
     fi
