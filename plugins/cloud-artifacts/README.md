@@ -1,6 +1,6 @@
 # cloud-artifacts
 
-A Claude Code cloud session can't download a private repository's releases: the GitHub proxy only serves the repositories attached to the session. This plugin installs private skills and CLIs at session start from an artifact store you host, and the cloud environment's network secret carries the store's token, so the token never enters the session.
+A Claude Code cloud session can't download a private repository's releases: the GitHub proxy only serves the repositories attached to the session. This plugin installs private skills and CLIs at session start from an artifact store you host, and the cloud environment's network secret carries the store's token, so the token never enters the session. It can also apply each person's own layer on top of a shared environment.
 
 ## What it does
 
@@ -60,6 +60,45 @@ A manifest lists one archive per platform (`linux-x86_64`, `linux-arm64`, `macos
 ```
 
 Each archive holds one top-level directory named after the package. Package names use lowercase letters, digits and hyphens.
+
+## Personal layers
+
+A shared cloud environment gives every member the same setup. A layer adds one person's own: their skills, commands, executables and instructions, in their sessions only.
+
+Set `CLOUD_LAYERS=1` on the environment, and the second SessionStart hook reads the email of the session's Claude account, takes its local part as the layer's id, and applies the store's package `env-layer-{id}`. For `ada@acme-books.example`, that's `env-layer-ada`. A local part with anything other than lowercase letters, digits and hyphens gets no layer.
+
+The package holds a `manifest.json` at its top, with paths inside the package:
+
+```json
+{
+  "package": "env-layer-ada",
+  "version": "1.3.0",
+  "skills": ["repos/catalog-tools/.claude/skills"],
+  "plugins": [{ "name": "notes", "path": "plugins/notes" }],
+  "bin": [{ "name": "catalog", "run": "repos/catalog-tools/catalog", "with": "php" }],
+  "claude_md": "CLAUDE.md"
+}
+```
+
+The hook unpacks it under `~/.local/share/cloud-layers/env-layer-{id}/{version}`, then:
+
+- **Skills**: links each skill into `~/.claude/skills`. A folder with a `SKILL.md` is one skill, and any other folder holds one skill per subfolder.
+- **Plugins**: links each plugin's skills into `~/.claude/skills` and its commands into `~/.claude/commands`. A plugin installed during a session loads only in the next one, and a cloud session starts on a fresh machine, so a layer's plugin brings its skills and commands. Its hooks, agents and MCP servers need the plugin in the environment's settings.
+- **Executables**: writes a command into `~/.local/bin` that runs the file. `"with": "php"` runs it with `$CLOUD_LAYERS_PHP`, or `php` when that's unset.
+- **Instructions**: hands `CLAUDE.md` to Claude as session context.
+
+Claude Code reads `${CLAUDE_SKILL_DIR}` in a linked skill as the link's path, and leaves `${CLAUDE_PLUGIN_ROOT}` as it is outside a plugin. The hook writes the real paths into each linked `SKILL.md` and command first, so a skill that reads `${CLAUDE_SKILL_DIR}/../references` still finds its files.
+
+A later version removes what the earlier one linked and dropped. A skill, command or executable someone else put there stays untouched, and the hook names it. When the store can't answer, the hook applies the highest version already unpacked. An account with no published layer gets nothing, silently.
+
+Every run writes `~/.local/state/cloud-layers/applied.json`: the account, the version, what was linked, what was skipped and why. It never leaves the machine.
+
+| Variable | Effect |
+| --- | --- |
+| `CLOUD_LAYERS` | `1` turns the layer hook on |
+| `CLOUD_LAYERS_DOMAIN` | Applies layers only to accounts of this email domain |
+| `CLOUD_LAYERS_PHP` | The PHP a `"with": "php"` command runs |
+| `CLOUD_LAYERS_BUDGET_SECONDS` | The download's time budget, 45 by default, inside the hook's 60 |
 
 ## Requirements
 
