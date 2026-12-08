@@ -1566,6 +1566,25 @@ describe("guard build", () => {
     ]);
   });
 
+  test("takes CLAUDE.md lines in two letter cases of one repository", async () => {
+    const data = await guardData();
+    changeIn(data.changes, USERS).repo = "other/shop";
+    // A round holds five calls, so the second candidate takes a place.
+    data.changes.splice(data.changes.indexOf(changeIn(data.changes, NOW)), 1, {
+      ...structuredClone(changeIn(data.changes, USERS)),
+      id: "user-created-twice",
+      repo: "Other/Shop",
+    });
+
+    const page = await build(data, EXAMPLE);
+
+    expect(
+      page.changes.flatMap((change) =>
+        change.edits.length > 0 ? [change.repo] : [],
+      ),
+    ).toEqual(["Other/Shop", "other/shop"]);
+  });
+
   test("reads a full name, another scheme, a default port and another letter case as the same repository", async () => {
     const data = await guardData();
     changeIn(data.changes, TOTAL).repo = "acme/books";

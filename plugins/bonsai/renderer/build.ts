@@ -1201,7 +1201,10 @@ function ensureLinesLandInOneRepo(changes: readonly PageChange[]): void {
   const [first, ...rest] = changes.filter(
     (change) => change.edits.length > 0 && change.repo,
   );
-  const other = rest.find((change) => change.repo !== first?.repo);
+  // A repository no thread links keeps the letter case its card gave it.
+  const landsIn = (change: PageChange | undefined) =>
+    change?.repo?.toLowerCase();
+  const other = rest.find((change) => landsIn(change) !== landsIn(first));
   ensure(
     other === undefined,
     `Candidates '${first?.id ?? ""}' and '${other?.id ?? ""}' write CLAUDE.md lines in ${first?.repo ?? ""} and ${other?.repo ?? ""}, and a round reads its files from one repository, "run.root". Keep one repository's lines in this round, and give the other a round of its own.`,
