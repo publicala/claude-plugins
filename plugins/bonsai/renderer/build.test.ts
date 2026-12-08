@@ -1814,6 +1814,17 @@ describe("guard build refuses data that would mislead", () => {
       `Candidate '${TOTAL}' has "repo" "books", and this round links acme/books and other/books. Set "repo" to the one its guardrail lands in.`,
     ],
     [
+      "CLAUDE.md lines in two repositories",
+      (data) => {
+        data.changes.push({
+          ...structuredClone(changeIn(data.changes, USERS)),
+          id: "user-created-twice",
+          repo: "shop",
+        });
+      },
+      `Candidates '${USERS}' and 'user-created-twice' write CLAUDE.md lines in books and shop, and a round reads its files from one repository, "run.root". Keep one repository's lines in this round, and give the other a round of its own.`,
+    ],
+    [
       "a not-now candidate with no repository in a round over two",
       (data) => {
         changeIn(data.changes, TOTAL).repo = "shop";

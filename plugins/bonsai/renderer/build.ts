@@ -1171,6 +1171,22 @@ function ensureEveryCardNamesItsRepo(
   );
 }
 
+/**
+ * A round reads its files from one repository, run.root, so the
+ * CLAUDE.md lines of two repositories cannot share a round. In a
+ * guard run only a CLAUDE.md candidate holds edits.
+ */
+function ensureLinesLandInOneRepo(changes: readonly PageChange[]): void {
+  const [first, ...rest] = changes.filter(
+    (change) => change.edits.length > 0 && change.repo,
+  );
+  const other = rest.find((change) => change.repo !== first?.repo);
+  ensure(
+    other === undefined,
+    `Candidates '${first?.id ?? ""}' and '${other?.id ?? ""}' write CLAUDE.md lines in ${first?.repo ?? ""} and ${other?.repo ?? ""}, and a round reads its files from one repository, "run.root". Keep one repository's lines in this round, and give the other a round of its own.`,
+  );
+}
+
 function resolveGuardrail(owner: string, value: unknown): PageGuardrail {
   ensure(
     isRecord(value),
@@ -2130,6 +2146,7 @@ export async function build(
       ],
       repositories,
     );
+    ensureLinesLandInOneRepo(changes);
   }
   ensure(
     changes.length > 0 || notNow.length > 0,
