@@ -207,6 +207,7 @@ const NOTHING_NEW = "None";
 /** "None", "No new tools" or "Nothing new": a `newTools` row that adds no tool. */
 const ADDS_NO_TOOL = /^(?:none|no|nothing)\b/i;
 const GUARD_CHANGE_FIELDS = [
+  "repo",
   "case",
   "recommendation",
   "caught",
@@ -253,6 +254,9 @@ interface PageGroup extends JsonObject {
 interface PageChange extends JsonObject {
   id: string;
   lane: Lane;
+  /** Guard runs: the repository the guardrail lands in. */
+  repo?: string | null;
+  caught?: PageCaught;
   group?: unknown;
   edits: PageEdit[];
   evidence: PageEvidence[];
@@ -269,6 +273,8 @@ export interface Page {
     waiting: unknown;
     waitingTokens: unknown;
     channel: (typeof CHANNELS)[number];
+    /** Each repository a link of the round names, with its web address. */
+    repos: Record<string, string>;
   };
   files: PageFile[];
   groups: PageGroup[];
@@ -292,7 +298,7 @@ interface PageGuardrail {
 
 interface PageCaught {
   count: number;
-  quotes: { reviewer: string; text: string; url: string }[];
+  quotes: { reviewer: string; text: string; url: string; pr: string | null }[];
 }
 
 interface PageWhy {
@@ -319,6 +325,12 @@ interface PageCostRow {
   value: string;
   lead: string | null;
 }
+
+type PageNotNow = JsonObject & {
+  id: string;
+  threads: string[];
+  repo: string | null;
+};
 
 interface ChangeContext {
   groups: Map<string, PageGroup>;
@@ -985,6 +997,100 @@ function resolveChange(change: JsonObject, context: ChangeContext): PageChange {
   };
 }
 
+/** The repository's address, its name and the number in a pull request link. */
+const PULL_REQUEST_LINK = /^(https?:\/\/[^/]+\/[^/]+\/([^/]+))\/pull\/(\d+)/;
+
+interface PullRequest {
+  /** The repository's web address, which every pull request link of it opens with. */
+  home: string;
+  repo: string;
+  reference: string;
+}
+
+/**
+ * A pull request as GitHub writes it across repositories, "books#57",
+ * so a card of a run over several repositories says which one it means.
+ */
+function pullRequestIn(url: string): PullRequest | null {
+  const [, home, repo, number] = PULL_REQUEST_LINK.exec(url) ?? [];
+
+  return home !== undefined && repo !== undefined && number !== undefined
+    ? { home, repo, reference: `${repo}#${number}` }
+    : null;
+}
+
+/**
+ * Where each repository of the round lives, so the page links
+ * a pull request that a text names as "books#61".
+ */
+function repositoryHomes(links: readonly unknown[]): Record<string, string> {
+  const homes = new Map<string, string>();
+
+  for (const link of links) {
+    const pullRequest = isWebUrl(link) ? pullRequestIn(link) : null;
+    if (pullRequest !== null && !homes.has(pullRequest.repo)) {
+      homes.set(pullRequest.repo, pullRequest.home);
+    }
+  }
+
+  return Object.fromEntries(homes);
+}
+
+function listNames(names: readonly string[]): string {
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
+}
+
+/**
+ * The repository a guardrail lands in: the one its
+ * thread links name, unless the data names another.
+ */
+function resolveRepo(
+  owner: string,
+  value: unknown,
+  threads: readonly string[],
+): string | null {
+  ensure(
+    isOptionalText(value),
+    `${owner} needs "repo" as text: the repository its guardrail lands in, named as its pull request links name it.`,
+  );
+
+  if (value !== undefined) {
+    return value;
+  }
+
+  const linked = [
+    ...new Set(threads.flatMap((url) => pullRequestIn(url)?.repo ?? [])),
+  ];
+  ensure(
+    linked.length <= 1,
+    `${owner} links threads in ${listNames(linked)}, and a guardrail lands in one repository. Set "repo" to that one, or split the candidate in one per repository.`,
+  );
+
+  return linked[0] ?? null;
+}
+
+interface RepoCard {
+  owner: string;
+  repo: string | null;
+}
+
+/**
+ * A card with no repository on a page that covers several
+ * leaves the reader to guess where its files live.
+ */
+function ensureEveryCardNamesItsRepo(cards: readonly RepoCard[]): void {
+  const repos = [...new Set(cards.flatMap((card) => card.repo ?? []))];
+  if (repos.length < 2) {
+    return;
+  }
+
+  const unnamed = cards.find((card) => card.repo === null);
+  ensure(
+    unnamed === undefined,
+    `${unnamed?.owner ?? ""} names no repository, and this round covers ${listNames(repos)}. Set "repo" to the one its guardrail lands in.`,
+  );
+}
+
 function resolveGuardrail(owner: string, value: unknown): PageGuardrail {
   ensure(
     isRecord(value),
@@ -1072,7 +1178,12 @@ function resolveCaught(owner: string, value: unknown): PageCaught {
       `${owner} has a quote with "url" ${quote(item.url)}. Use the http or https link to the thread.`,
     );
 
-    return { reviewer: item.reviewer, text: item.text, url: item.url };
+    return {
+      reviewer: item.reviewer,
+      text: item.text,
+      url: item.url,
+      pr: pullRequestIn(item.url)?.reference ?? null,
+    };
   });
 
   const count = value.count ?? quotes.length;
@@ -1253,8 +1364,9 @@ function resolveCost(
   });
 }
 
+/** Digits inside a name ("books#61", `sha256`) count nothing. */
 const numbersIn = (text: string): string[] =>
-  text.match(/\d+(?:\.\d+)?/g) ?? [];
+  text.match(/(?<![#\w.])\d+(?:\.\d+)?/g) ?? [];
 
 /**
  * A count or a time lives in its cost row alone, so the reader
@@ -1333,6 +1445,11 @@ function resolveCandidate(
   );
 
   const caught = resolveCaught(owner, candidate.caught);
+  const repo = resolveRepo(
+    owner,
+    candidate.repo,
+    caught.quotes.map((item) => item.url),
+  );
   const why = resolveWhy(owner, candidate.why, caught.count);
   const mistake = resolveMistake(owner, candidate.mistake);
   const guardrail = resolveGuardrail(owner, candidate.guardrail);
@@ -1362,6 +1479,7 @@ function resolveCandidate(
     ...candidate,
     id: candidateId,
     lane: "call",
+    repo,
     caught,
     why,
     mistake,
@@ -1516,7 +1634,7 @@ function indexNextItems(next: JsonObject[]): Set<string> {
 function resolveNotNow(
   entries: JsonObject[],
   changes: PageChange[],
-): (JsonObject & { id: string })[] {
+): PageNotNow[] {
   const items = entries.map((item) => {
     ensure(
       isId(item.id) && isFilledString(item.title) && isFilledString(item.why),
@@ -1532,7 +1650,12 @@ function resolveNotNow(
       `Not-now candidate '${item.id}' needs "threads" as a list of http or https links.`,
     );
 
-    return { ...item, id: item.id, threads };
+    return {
+      ...item,
+      id: item.id,
+      threads,
+      repo: resolveRepo(`Not-now candidate '${item.id}'`, item.repo, threads),
+    };
   });
   ensureUniqueIds(items, '"notNow"');
 
@@ -1558,7 +1681,10 @@ function validateNone(rows: JsonObject[]): JsonObject[] {
     );
   }
 
-  return rows;
+  return rows.map((row) => ({
+    ...row,
+    pr: isWebUrl(row.url) ? (pullRequestIn(row.url)?.reference ?? null) : null,
+  }));
 }
 
 interface RoundIds {
@@ -1883,6 +2009,18 @@ export async function build(
     },
   );
   const notNow = resolveNotNow(listOfObjects(data.notNow, "notNow"), changes);
+  if (skill === "guard") {
+    ensureEveryCardNamesItsRepo([
+      ...changes.map((change) => ({
+        owner: `Candidate '${change.id}'`,
+        repo: change.repo ?? null,
+      })),
+      ...notNow.map((item) => ({
+        owner: `Not-now candidate '${item.id}'`,
+        repo: item.repo,
+      })),
+    ]);
+  }
   ensure(
     changes.length > 0 || notNow.length > 0,
     skill === "guard"
@@ -1907,6 +2045,15 @@ export async function build(
     notNow: new Set(notNow.map((item) => item.id)),
   });
 
+  const none = validateNone(listOfObjects(data.none, "none"));
+  const repos = repositoryHomes([
+    ...changes
+      .flatMap((change) => change.caught?.quotes ?? [])
+      .map((quoted) => quoted.url),
+    ...notNow.flatMap((item) => item.threads),
+    ...none.map((row) => row.url),
+  ]);
+
   const usedGroups = new Set(changes.map((change) => change.group));
   for (const groupId of groups.keys()) {
     ensure(
@@ -1927,6 +2074,7 @@ export async function build(
       waiting,
       waitingTokens,
       channel,
+      repos,
     },
     files: [...files.values()].map((file) => file.page),
     groups: [...groups.values()],
@@ -1936,7 +2084,7 @@ export async function build(
     next,
     ship: data.ship ?? null,
     notNow,
-    none: validateNone(listOfObjects(data.none, "none")),
+    none,
   };
 }
 

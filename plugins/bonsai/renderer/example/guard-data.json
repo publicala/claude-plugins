@@ -3,7 +3,7 @@
     "skill": "guard",
     "title": "Acme Books Guardrails",
     "heading": "Acme Books",
-    "subject": "Guardrails from PR #57",
+    "subject": "Guardrails from books#57",
     "target": "acme/books#57",
     "date": "2026-10-21",
     "round": 1,
@@ -11,9 +11,9 @@
     "waiting": 0,
     "root": "repo",
     "editor": null,
-    "outcome": "Turn five mistakes the review of PR #57 caught by hand into checks that fail before the next review.",
+    "outcome": "Turn five mistakes the review of books#57 caught by hand into checks that fail before the next review.",
     "prs": "Each candidate you build becomes its own PR from `main`, labelled `guardrail`. The status enum stacks on a prep PR that fixes its 26 string sites.",
-    "method": "Read the 14 review threads, 3 review bodies and the diff of PR #57, then the `main` branch: Pint, Rector, PHPStan with its custom rules, the Pest arch suite, the pre-commit hook and CI. Measured each candidate's violations, exceptions and run time on `main`.",
+    "method": "Read the 14 review threads, 3 review bodies and the diff of books#57, then the `main` branch: Pint, Rector, PHPStan with its custom rules, the Pest arch suite, the pre-commit hook and CI. Measured each candidate's violations, exceptions and run time on `main`.",
     "branch": "main"
   },
   "files": [
@@ -80,7 +80,7 @@
         "falsePositives": "None: `Order::total()` is the one sum the rule allows",
         "runTime": "+1s on `composer phpstan`",
         "newTools": "None. PHPStan runs in `composer test` and CI.",
-        "overlap": "#61 edits `InvoicePdf.php`. Merge this one after it."
+        "overlap": "books#61 edits `InvoicePdf.php`. Merge this one after it."
       }
     },
     {
@@ -131,7 +131,7 @@
         "falsePositives": "None: the cast runs on write, so a string that names a status still passes",
         "runTime": "No added run time. The cast runs on write.",
         "newTools": "None",
-        "overlap": "#63 (draft, updated 2026-10-14) adds a `refunded` status. Merge it first, or add the case here."
+        "overlap": "books#63 (draft, updated 2026-10-14) adds a `refunded` status. Merge it first, or add the case here."
       },
       "alternative": "A PHPStan rule that flags string literals passed to `status` needs no prep PR, and leaves the column free to take any string."
     },

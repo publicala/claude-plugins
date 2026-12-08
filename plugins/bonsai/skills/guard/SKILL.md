@@ -75,7 +75,7 @@ Sort every finding into one class:
   - "built in `<PR>`" or "declined in `<link>`": an earlier pass decided the candidate this finding feeds. Match by the mistake, and take the newest earlier decision per candidate: a marker on the same thread decides only the candidate it names, and the thread's other findings are weighed as usual. The candidate reaches the page again only when the user asks for it.
   - "stated in `<file>`": the rule sits in a file the session that wrote the PR loads, and no rung can see it. A cloud session loads the repository and what its setup installs, never the user's home directory, so a rule only there counts as unstated for it. A stated rule that a rung can check is a guard candidate.
 
-Name each guard and prose candidate by the mistake a session makes (`order-total-summed-by-hand`), and merge findings that a fresh session would make by ignoring the same rule, across threads and PRs. One thread may feed several candidates.
+Name each guard and prose candidate by the mistake a session makes (`order-total-summed-by-hand`), and merge findings that a fresh session would make by ignoring the same rule, across threads and PRs. One thread may feed several candidates. A guardrail lands in one repository, so the same mistake found in two repositories makes one candidate in each.
 
 The artifact is the triage table: one row per finding, with its candidate or its reason. A **none** row opens with the reason in the words of the list above ("a design choice"), then the evidence.
 
@@ -139,7 +139,7 @@ A line that names a check, restates what a check holds, or describes what the co
 
 ### 7. Decide
 
-The user decides on a page, since an option label cannot carry a review quote, a code sample and a cost table. Read `${CLAUDE_PLUGIN_ROOT}/references/decision-artifact.md` and the guard section of `${CLAUDE_PLUGIN_ROOT}/renderer/README.md`, write the round's data, build the page, and publish it as that reference prescribes. When `bun` is missing, deliver the same content in plain text, one section per candidate, headed by the card's title (the rule, below), with the cost rows under their step 5 names. The candidate's slug appears only in its branch name. When no candidate is left to decide and nothing is **not now** (an earlier pass decided them all), publish no page and go to step 10.
+The user decides on a page, since an option label cannot carry a review quote, a code sample and a cost table. Read `${CLAUDE_PLUGIN_ROOT}/references/decision-artifact.md` and the guard section of `${CLAUDE_PLUGIN_ROOT}/renderer/README.md`, write the round's data, build the page, and publish it as that reference prescribes. When `bun` is missing, deliver the same content in plain text, one section per candidate, headed by the card's title (the rule, below) and, in a pass over several repositories, the repository it lands in, with the cost rows under their step 5 names. The candidate's slug appears only in its branch name. When no candidate is left to decide and nothing is **not now** (an earlier pass decided them all), publish no page and go to step 10.
 
 Rank the candidates by evidence (how many reviews and threads raised it), then value, then cost. A round holds the first five, and the rest wait for the next round of the run. Each card carries what the user needs to decide without opening the repository:
 
@@ -194,6 +194,6 @@ Write replies in the user's voice when a voice skill is installed.
 
 ### 10. Report
 
-Close with a table: candidate, rung and tool, outcome (the PR URL with its CI state, **not now** with the reason, declined, waiting for the next round, or decided by an earlier pass with its link), and the threads it covers. Then one line per **none** finding with its reason. Then **Gaps seen**: the surface gaps from step 2 that no finding touched, reported and left alone. An override a **none** finding went through (an allowlist entry, a raised snapshot, a baseline) belongs to that finding's line: it never appears under Gaps seen, and guard proposes no check against it.
+Close with a table: candidate, its repository in a pass over several, rung and tool, outcome (the PR URL with its CI state, **not now** with the reason, declined, waiting for the next round, or decided by an earlier pass with its link), and the threads it covers. Then one line per **none** finding with its reason. Then **Gaps seen**: the surface gaps from step 2 that no finding touched, reported and left alone. An override a **none** finding went through (an allowlist entry, a raised snapshot, a baseline) belongs to that finding's line: it never appears under Gaps seen, and guard proposes no check against it.
 
 When the pass published a page, turn it into the record: set `run.status` with the state `built` and the PR of each built candidate in `run.status.prs`, build it again, and republish it to the same URL.

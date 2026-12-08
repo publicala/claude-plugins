@@ -157,7 +157,7 @@ An edit either replaces lines or inserts new ones:
     "falsePositives": "None",
     "runTime": "+1s on `composer phpstan`",
     "newTools": "None. PHPStan runs in `composer test` and CI.",
-    "overlap": "#61 edits `InvoicePdf.php`. Merge this one after it."
+    "overlap": "books#61 edits `InvoicePdf.php`. Merge this one after it."
   }
 }
 ```
@@ -165,11 +165,12 @@ An edit either replaces lines or inserts new ones:
 | Field | Meaning |
 | --- | --- |
 | `id` | As for changes. Name it by the mistake a session makes. |
+| `repo` | Optional. The repository the guardrail lands in, shown as a label above the title. The build reads it from the candidate's thread links (`.../acme/books/pull/57` gives `books`), so set it only when the guardrail lands in another repository, or when no link names one. A guardrail lands in one repository: the build refuses a candidate whose threads sit in two unless `repo` picks one, and a card that names none in a round that covers several. |
 | `title` | The rule as what a session writes, in the code's own terms: "Read every order total from `Order::total()`". The title rules every card follows apply, in 60 characters, since the badge shares its line. |
 | `case` | One concrete instance of the mistake, open under the title: what a session does and what goes wrong. 110 characters at most. |
 | `recommendation` | `recommended`, `close call` or `low value`, shown as a badge. |
 | `why` | Why the guardrail is worth building. `recurs` says why a fresh session writes the mistake again: `framework-default` (the framework's own helper or default), `seen-again` (the review raised it in two or more threads), `code-shows-it` (the surrounding code teaches the wrong form) or `once` (one caller wrote it once). `verdict` is one sentence, open on the card, of 140 characters at most: what the recommendation rests on, opening with it ("Close call: ..."). `text` is two sentences at least, folded: what goes wrong when the mistake ships, then why a session writes it again. A count or a time lives in its cost row alone, so the build refuses a number above 1 in the why that a cost row holds. |
-| `caught` | `quotes`: 1 to 4 of `{ "reviewer", "text", "url" }`, each excerpt at most 300 characters, with the http or https link to its thread. They sit in the "What reviewers said" fold. `count`: how many threads raised it, shown on the first chip. It defaults to the number of quotes. |
+| `caught` | `quotes`: 1 to 4 of `{ "reviewer", "text", "url" }`, each excerpt at most 300 characters, with the http or https link to its thread. A link to a pull request shows as `books#57`. They sit in the "What reviewers said" fold. `count`: how many threads raised it, shown on the first chip. It defaults to the number of quotes. |
 | `mistake` | `wrong` and `right`: the code a session wrote and the code to write instead, shown as two blocks. `lang` labels both, and `note` adds one line under them. |
 | `guardrail` | `rung` from 1 to 8, `tool`, `where` (the files the check lives in), `runs` (the command, hook or CI job that runs it) and `message` (the exact text it prints when it fails). `tool` is free text, as the repository's own people name it ("Pest arch()", "ESLint rule", "Rector rule"), so a new tool needs no change here. The build refuses a rung name in its place, and a title that names the tool by its first word. The tool band under the case shows the tool, the rung, `where` and `runs`. The table below says which each rung needs. |
 | `tradeoff` | What the check costs in rigidity. `forbids`: the forms it blocks that someone may write on purpose, and the way past it (a helper, an exception list, a suppression with its reason). `breaks`: the change that makes the check fail for the wrong reason or scan nothing (a moved path, a renamed helper, a constant that drifts from the real value). Checks only: a CLAUDE.md line carries none, and its tool band says that nothing enforces a line. |
@@ -191,13 +192,13 @@ The rest of a guard round:
 
 - `run.branch`: optional. The default branch the checks ran on, so the cost table reads "Violations on `main`". Without it the label says "the default branch".
 - `run.prs`: optional. One sentence on how built candidates land, shown in the summary and before sending. It defaults to "Each candidate you build becomes its own pull request from the default branch, labelled `guardrail`."
-- `notNow`: `{ "id", "title", "why", "threads" }` for the candidates the cost gate stopped, titled as a candidate is. `why` is the reason, and `threads` lists their thread links. They render collapsed, each with a "Build anyway" switch.
-- `none`: `{ "finding", "verdict", "url" }` for the findings with no guardrail, as the triage table states them: "Inbox keys act under an open dialog" with "One-off bug, fixed in the PR". They render collapsed, with nothing to decide.
+- `notNow`: `{ "id", "title", "why", "threads", "repo" }` for the candidates the cost gate stopped, titled as a candidate is. `why` is the reason, and `threads` lists their thread links. `repo` works as on a candidate, read from the thread links. They render collapsed, each with a "Build anyway" switch.
+- `none`: `{ "finding", "verdict", "url" }` for the findings with no guardrail, as the triage table states them: "Inbox keys act under an open dialog" with "One-off bug, fixed in the PR". They render collapsed, with nothing to decide. When their links name more than one pull request, the page groups them under each one, so a `finding` needs no prefix.
 - `questions` and `next` work as in any run. A guard run takes no `ship`.
 
-A card reads top down in the order a decision needs: the title and badge, the case, the tool band, a strip of chips, the verdict, the mistake, and what a session that breaks the rule sees (the message, the line a CLAUDE.md candidate writes, or a note that an auto-fix rewrites the code). The strip holds the threads and the PRs of the quotes, the `recurs` chip, and the first sentence of `violations`, `exceptions` and `runTime`, or of `tokens` and `loadsWhen` for a line. A chip reads alone, so the build refuses a first sentence over 24 characters, or one that says only "None": open with the count or the time and its noun ("4 violations, all fixed", "No exceptions"), and give the detail in a second sentence. When `newTools` opens with any word other than "None", "No" or "Nothing", its first sentence flags the tool band as a new tool, under the same limit. Four folds follow, all closed: "Why it comes back", "Cost and tradeoffs" ("Cost" for a line), "What reviewers said" and "Alternative".
+A card reads top down in the order a decision needs: the repository, the title and badge, the case, the tool band, a strip of chips, the verdict, the mistake, and what a session that breaks the rule sees (the message, the line a CLAUDE.md candidate writes, or a note that an auto-fix rewrites the code). The strip holds the threads and the pull requests of the quotes (`books#57`), the `recurs` chip, and the first sentence of `violations`, `exceptions` and `runTime`, or of `tokens` and `loadsWhen` for a line. A chip reads alone, so the build refuses a first sentence over 24 characters, or one that says only "None": open with the count or the time and its noun ("4 violations, all fixed", "No exceptions"), and give the detail in a second sentence. When `newTools` opens with any word other than "None", "No" or "Nothing", its first sentence flags the tool band as a new tool, under the same limit. The thread chip links to its thread, or to the pull request when several threads raised it. Any text of the page that names a pull request as `books#61` links to it, when a thread link of the round names that repository. Four folds follow, all closed: "Why it comes back", "Cost and tradeoffs" ("Cost" for a line), "What reviewers said" and "Alternative".
 
-The page has no preview pane, since each card shows the whole line it writes. The token meter appears only when a CLAUDE.md line edits a resident file. The buttons read Build, Skip and Later (keys `b`, `s` and `l`), and the message opens with `Build the bonsai guard of <target>, round <n>, with these decisions:`. It holds one line per candidate with its rung and tool, then `- not now <id>: build anyway` for each candidate the user pulled back in.
+The page has no preview pane, since each card shows the whole line it writes. The token meter appears only when a CLAUDE.md line edits a resident file. The buttons read Build, Skip and Later (keys `b`, `s` and `l`), and the message opens with `Build the bonsai guard of <target>, round <n>, with these decisions:`. It holds one line per candidate with its repository, rung and tool, then `- not now <id>: build anyway` for each candidate the user pulled back in.
 
 In record mode, `run.status.state` set to `built` shows as Built, `run.status.prs` maps each candidate or not-now id to its PR and shows the link on its card, `decisions.d` keeps `apply` for Build, and `decisions.pull` records the switches.
 
@@ -205,6 +206,7 @@ The build refuses, in a guard run:
 
 - A candidate without `title`, `case`, `recommendation`, `why`, `caught`, `mistake`, `guardrail` or `cost`, with a `skip`, or with a `recommendation` other than the three
 - A candidate or not-now title over 60 characters, or a `case` over 110
+- A `repo` that is not text, a candidate or not-now candidate whose thread links name two repositories and no `repo`, or a card that names no repository in a round that covers several
 - A `why` without `verdict` or `text`, a `verdict` that is not one sentence of 140 characters at most, a `text` under two sentences, a number above 1 in either that a cost row holds, a `recurs` other than the four, or `seen-again` on a `caught.count` of 1
 - A `rung` that is not a whole number from 1 to 8, or a rung that lacks what the table above requires
 - A `tool` that names a rung ("Static analysis"), a check without `runs`, or a CLAUDE.md line with `runs`
@@ -214,7 +216,7 @@ The build refuses, in a guard run:
 - A `notNow` item without `id`, `title` and `why`, or with an id another not-now item or a candidate uses, and a `none` row without `finding` and `verdict`
 - A `ship`, or a round with no candidate and nothing not now
 - A `run.status.prs` link for a candidate the decisions do not build: one without `apply` in `decisions.d`, or a not-now id without `true` in `decisions.pull`
-- `notNow`, `none`, `run.branch`, `run.prs`, `run.status.prs` or a candidate field (`case` included) in any other run
+- `notNow`, `none`, `run.branch`, `run.prs`, `run.status.prs` or a candidate field (`repo` and `case` included) in any other run
 
 ## What the build refuses
 

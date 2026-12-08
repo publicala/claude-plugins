@@ -8,6 +8,7 @@ import type {
   Edit,
   Group,
   Lane,
+  NoGuardrail,
   PageData,
   PageFile,
   Question,
@@ -17,7 +18,7 @@ import type {
 } from "./data";
 import { editRows, line } from "./diff";
 import { type Comments, errorCode, type Sample } from "./host";
-import { esc, plain, plural, prose } from "./text";
+import { esc, plain, plural, prose, type Text } from "./text";
 
 declare const D: PageData;
 
@@ -289,7 +290,7 @@ function renderSummary() {
         ${run.waiting ? `<span class="fact"><b>${run.waiting}</b> wait for ${LATER_ROUNDS}${run.waitingTokens ? `, about <b>−${fmt(run.waitingTokens)}</b> tokens` : ""}</span>` : ""}
         ${RECORD ? "" : `<span class="fact">about ${plural(minutes, "minute")}</span>`}
       </div>
-      ${GUARD ? `<p class="ships"><b>How they ship:</b> ${prose(run.prs ?? SHIPS)}</p>` : ""}
+      ${GUARD ? `<p class="ships"><b>How they ship:</b> ${told(run.prs ?? SHIPS)}</p>` : ""}
       ${RECORD || !callIds.length ? "" : `<div class="actions"><button class="btn primary" id="start-focus" type="button">Review one by one</button></div>`}`;
   find("start-focus")?.addEventListener("click", () => {
     openFocus(0);
@@ -356,10 +357,22 @@ const redraftHtml = (c: Change) =>
 /* ---------- guard candidates ---------- */
 const ext = (href: string, text: string) =>
   `<a href="${esc(href)}" target="_blank" rel="noopener">${text}</a>`;
-const prLabel = (url: string) => {
-  const pr = /\/pull\/(\d+)/.exec(url);
-  return pr ? `PR #${pr[1] ?? ""}` : "open";
-};
+const REPOS = run.repos ?? {};
+/* A pull request a text names as "books#61" links to it, when a thread
+   link of the round names its repository. */
+const linkRefs = (html: string) =>
+  html.replace(
+    /(?<![\w/#.-])([\w.-]+)#(\d+)\b/g,
+    (ref, repo: string, number: string) =>
+      Object.hasOwn(REPOS, repo)
+        ? ext(`${REPOS[repo] ?? ""}/pull/${number}`, ref)
+        : ref,
+  );
+/* Prose of a guard page, with its pull requests linked. */
+const told = (text: Text) => linkRefs(prose(text));
+/* The repository a card's guardrail lands in, when the build knows it. */
+const repoHtml = (repo: string | null | undefined) =>
+  repo ? `<span class="g-repo">${esc(repo)}</span>` : "";
 const kv = (pairs: [string, string][]) =>
   `<table class="kv"><tbody>${pairs.map(([label, value]) => `<tr><th scope="row">${label}</th><td>${value}</td></tr>`).join("")}</tbody></table>`;
 const codeBlock = (
@@ -401,17 +414,12 @@ const COST_LABELS: Record<CostKey, string> = {
 /* The facts a decision rests on, read from the data the build checked. */
 function stripHtml(c: Candidate) {
   const count = c.caught.count;
-  const prs = [
-    ...new Set(
-      c.caught.quotes
-        .map((q) => prLabel(q.url))
-        .filter((label) => label !== "open"),
-    ),
-  ];
-  const prList =
-    prs.length === 1
-      ? (prs[0] ?? "")
-      : `PRs ${prs.map((pr) => pr.replace("PR ", "")).join(", ")}`;
+  const prs = [...new Set(c.caught.quotes.flatMap((q) => q.pr ?? []))];
+  // One thread links to itself, and several to their pull request.
+  const only = count === 1 ? c.caught.quotes[0] : undefined;
+  const prList = only?.pr
+    ? ext(only.url, esc(only.pr))
+    : linkRefs(esc(prs.join(", ")));
   // The quotes are a sample of the threads, so their PRs name the sample alone.
   const quoted = c.caught.quotes.length;
   const sources =
@@ -479,7 +487,7 @@ const automateBand = (c: Change) =>
     ? toolBandHtml({ tool: c.tool, runs: c.runs })
     : "";
 const quoteHtml = (q: Quote) =>
-  `<li><blockquote>${prose(q.text)}</blockquote><cite><b>${esc(q.reviewer)}</b> · ${ext(q.url, prLabel(q.url))}</cite></li>`;
+  `<li><blockquote>${told(q.text)}</blockquote><cite><b>${esc(q.reviewer)}</b> · ${ext(q.url, esc(q.pr ?? "open"))}</cite></li>`;
 const foldHtml = (title: string, body: string) =>
   `<details class="g-fold"><summary>${title}</summary><div class="g-fold-body">${body}</div></details>`;
 /* What the session that breaks the rule sees, or the line it reads. */
@@ -497,31 +505,32 @@ function guardCard(c: Candidate, p = "") {
   const unquoted = caught.count - caught.quotes.length;
   const tradeoff = c.tradeoff
     ? kv([
-        ["Forbids", prose(c.tradeoff.forbids)],
-        ["Breaks when", prose(c.tradeoff.breaks)],
+        ["Forbids", told(c.tradeoff.forbids)],
+        ["Breaks when", told(c.tradeoff.breaks)],
       ])
     : "";
   const cost = kv(
     c.cost.map((r): [string, string] => [
       prose(COST_LABELS[r.key]),
-      prose(r.value),
+      told(r.value),
     ]),
   );
   return `
     <article class="card guard" id="${p}card-${c.id}" data-id="${c.id}" tabindex="-1">
+      ${repoHtml(c.repo)}
       <div class="g-head"><h3>${prose(c.title)}</h3><span class="badge ${c.recommendation.replace(" ", "-")}">${esc(c.recommendation)}</span></div>
-      <p class="g-case">${prose(c.case)}</p>
+      <p class="g-case">${told(c.case)}</p>
       ${builtLink(c.id)}
       ${candidateBand(c)}
       ${stripHtml(c)}
-      <p class="g-verdict">${prose(c.why.verdict)}</p>
-      <section class="g-sec"><h4>The mistake</h4><div class="pair">${codeBlock("wrong", "Wrong", m.lang, m.wrong)}${codeBlock("right", "Write instead", m.lang, m.right)}</div>${m.note ? `<p class="g-note">${prose(m.note)}</p>` : ""}</section>
+      <p class="g-verdict">${told(c.why.verdict)}</p>
+      <section class="g-sec"><h4>The mistake</h4><div class="pair">${codeBlock("wrong", "Wrong", m.lang, m.wrong)}${codeBlock("right", "Write instead", m.lang, m.right)}</div>${m.note ? `<p class="g-note">${told(m.note)}</p>` : ""}</section>
       ${showsHtml(c)}
       <div class="g-folds">
-        ${foldHtml("Why it comes back", `<p class="why">${prose(c.why.text)}</p>`)}
+        ${foldHtml("Why it comes back", `<p class="why">${told(c.why.text)}</p>`)}
         ${foldHtml(c.tradeoff ? "Cost and tradeoffs" : "Cost", tradeoff + cost)}
         ${foldHtml("What reviewers said", `<ul class="quotes">${caught.quotes.map(quoteHtml).join("")}</ul>${unquoted > 0 ? `<p class="g-note">${plural(unquoted, "more thread")} raised it.</p>` : ""}`)}
-        ${c.alternative ? foldHtml("Alternative", `<p>${prose(c.alternative)}</p>`) : ""}
+        ${c.alternative ? foldHtml("Alternative", `<p>${told(c.alternative)}</p>`) : ""}
       </div>
       ${checkHtml(c)}
       ${evidenceHtml(c)}
@@ -535,6 +544,7 @@ const cardFor = (c: Change, p?: string) =>
 /* The candidate as the apply message names it. */
 const guardWhere = (c: Candidate) =>
   [
+    c.repo,
     `rung ${c.guardrail.rung} ${c.guardrail.name}`,
     c.guardrail.tool && plain(c.guardrail.tool),
     ...c.edits.map((e) => `${e.file} ${where(e)}`),
@@ -589,6 +599,19 @@ function groupCard(g: Group, p = "") {
   }
   return `<article class="card group" id="${p}card-${g.id}" data-group="${g.id}" tabindex="-1">${head}${body}</article>`;
 }
+const noneList = (rows: NoGuardrail[]) =>
+  `<ul class="none-list">${rows.map((r) => `<li><span>${prose(r.finding)}</span><span class="muted">${told(r.verdict)}${r.url ? ` ${ext(r.url, "open")}` : ""}</span></li>`).join("")}</ul>`;
+/* Findings from several pull requests read under the one each came from. */
+function noneHtml() {
+  const prs = [...new Set(none.map((r) => r.pr))];
+  if (prs.filter(Boolean).length < 2) return noneList(none);
+  return prs
+    .map((pr) => {
+      const rows = none.filter((r) => r.pr === pr);
+      return `<section class="none-pr"><h4>${repoHtml(pr ?? "other findings")} ${plural(rows.length, "finding")}</h4>${noneList(rows)}</section>`;
+    })
+    .join("");
+}
 function renderDecide() {
   const ready = groupsIn("ready"),
     auto = groupsIn("auto");
@@ -606,13 +629,13 @@ function renderDecide() {
   if (notNow.length) {
     sections.push(`
       <details class="quiet" id="h-notnow" ${notNow.some((n) => S.pull[n.id]) ? "open" : ""}><summary>${plural(notNow.length, "candidate")} not now <span>· the cost gate stopped ${notNow.length === 1 ? "it" : "them"}. Pull one back in to build it anyway</span></summary>
-        <ul class="held">${notNow.map((n) => `<li><div><b>${prose(n.title)}</b><span class="muted">${prose(n.why)}</span>${n.threads.length ? `<span class="muted">${n.threads.map((u, i) => ext(u, n.threads.length > 1 ? `thread ${i + 1}` : "thread")).join(" · ")}</span>` : ""}${builtLink(n.id)}</div><label class="switch"><input type="checkbox" id="pull-${n.id}" data-pull="${n.id}" ${S.pull[n.id] ? "checked" : ""} ${disabled}> <span>Build anyway</span></label></li>`).join("")}</ul>
+        <ul class="held">${notNow.map((n) => `<li><div>${repoHtml(n.repo)}<b>${prose(n.title)}</b><span class="muted">${told(n.why)}</span>${n.threads.length ? `<span class="muted">${n.threads.map((u, i) => ext(u, n.threads.length > 1 ? `thread ${i + 1}` : "thread")).join(" · ")}</span>` : ""}${builtLink(n.id)}</div><label class="switch"><input type="checkbox" id="pull-${n.id}" data-pull="${n.id}" ${S.pull[n.id] ? "checked" : ""} ${disabled}> <span>Build anyway</span></label></li>`).join("")}</ul>
       </details>`);
   }
   if (none.length) {
     sections.push(`
       <details class="quiet"><summary>${plural(none.length, "finding gets", "findings get")} no guardrail <span>· the reason for each</span></summary>
-        <ul class="none-list">${none.map((r) => `<li><span>${prose(r.finding)}</span><span class="muted">${prose(r.verdict)}${r.url ? ` ${ext(r.url, "open")}` : ""}</span></li>`).join("")}</ul>
+        ${noneHtml()}
       </details>`);
   }
   if (ready.length) {
