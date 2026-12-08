@@ -2880,7 +2880,7 @@ describe("guard page", () => {
     );
     expect(total?.querySelector(".ifskip")).toBeNull();
     expect(
-      Array.from(total?.querySelectorAll(".strip li") ?? []).map(
+      Array.from(total?.querySelectorAll(".strip .lead") ?? []).map(
         (chip) => chip.textContent,
       ),
     ).toEqual([
@@ -2939,7 +2939,7 @@ describe("guard page", () => {
       "Nothing fails when a session breaks it",
     );
     expect(
-      Array.from(users?.querySelectorAll(".strip li") ?? []).map(
+      Array.from(users?.querySelectorAll(".strip .lead") ?? []).map(
         (chip) => chip.textContent,
       ),
     ).toEqual([
@@ -3075,6 +3075,43 @@ describe("guard page", () => {
     await window.happyDOM.close();
   });
 
+  test("opens what a chip holds beyond its lead", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const chips = Array.from(
+      document.querySelectorAll(`#card-${TOTAL} .strip li`),
+    );
+    const [threads, recurs, violations, , runTime] = chips;
+
+    expect(errors).toEqual([]);
+    expect(threads?.querySelector(".tip")).toBeNull();
+    expect(recurs?.getAttribute("tabindex")).toBe("0");
+    expect(
+      Array.from(recurs?.querySelectorAll(".tip dt") ?? []).map(
+        (term) => term.textContent,
+      ),
+    ).toEqual([
+      "the framework invites it",
+      "review saw it again",
+      "nearby code teaches it",
+      "written once",
+    ]);
+    expect(recurs?.querySelector(".tip .on dt")?.textContent).toBe(
+      "review saw it again",
+    );
+    expect(recurs?.querySelector(".tip .on dd")?.textContent).toBe(
+      "Two or more review threads raised it.",
+    );
+    expect(violations?.querySelector(".tip")?.textContent).toBe(
+      "Violations on main4 violations, all fixed. This PR fixes all four.",
+    );
+    // The run time row is one sentence, which the chip already shows.
+    expect(runTime?.textContent).toBe("+1s on composer phpstan");
+    expect(runTime?.querySelector(".tip")).toBeNull();
+    await window.happyDOM.close();
+  });
+
   test("marks what differs between the wrong code and the code to write", async () => {
     const { window, document, errors } = await openPage(
       await build(await guardData(), EXAMPLE),
@@ -3122,9 +3159,9 @@ describe("guard page", () => {
         ?.textContent,
     ).toBe("New tool · ast-grep in CI");
     expect(
-      Array.from(document.querySelectorAll(`#card-${PAYMENTS} .strip li`)).map(
-        (chip) => chip.textContent,
-      ),
+      Array.from(
+        document.querySelectorAll(`#card-${PAYMENTS} .strip .lead`),
+      ).map((chip) => chip.textContent),
     ).not.toContain("ast-grep in CI");
     await window.happyDOM.close();
   });

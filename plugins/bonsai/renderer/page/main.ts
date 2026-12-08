@@ -4,6 +4,7 @@ import type {
   Candidate,
   Change,
   CostKey,
+  CostRow,
   Decision,
   Edit,
   Group,
@@ -394,12 +395,39 @@ const homes = (c: Candidate) =>
   c.guardrail.where.length
     ? c.guardrail.where
     : [...new Set(c.edits.map((e) => e.file))];
-const RECURS: Record<Recurrence, string> = {
-  "framework-default": "the framework invites it",
-  "seen-again": "review saw it again",
-  "code-shows-it": "nearby code teaches it",
-  once: "written once",
+/* Why a fresh session would write the mistake again: the chip, and what it means. */
+const RECURS: Record<Recurrence, [chip: string, means: string]> = {
+  "framework-default": [
+    "the framework invites it",
+    "The framework's own helper or default leads a session to the wrong code.",
+  ],
+  "seen-again": [
+    "review saw it again",
+    "Two or more review threads raised it.",
+  ],
+  "code-shows-it": [
+    "nearby code teaches it",
+    "The code around the change shows the wrong way, and a session copies what it sees.",
+  ],
+  once: [
+    "written once",
+    "One caller wrote it once, and nothing else points to a next time.",
+  ],
 };
+const recursTip = (now: Recurrence) =>
+  `<p class="tip-head">Why a session would write it again</p><dl>${Object.entries(
+    RECURS,
+  )
+    .map(
+      ([key, [chip, means]]) =>
+        `<div${key === now ? ' class="on"' : ""}><dt>${chip}</dt><dd>${means}</dd></div>`,
+    )
+    .join("")}</dl>`;
+/* A chip of the decision strip. One that holds more opens it on hover, focus or tap. */
+const chip = (lead: string, tip = "", cls = "") =>
+  tip
+    ? `<li class="has-tip ${cls}" tabindex="0"><span class="lead">${lead}</span><div class="tip">${tip}</div></li>`
+    : `<li><span class="lead">${lead}</span></li>`;
 const BRANCH = run.branch ? `\`${run.branch}\`` : "the default branch";
 const COST_LABELS: Record<CostKey, string> = {
   violations: `Violations on ${BRANCH}`,
@@ -412,6 +440,9 @@ const COST_LABELS: Record<CostKey, string> = {
   loadsWhen: "Loads when",
   alreadyStated: "Already stated",
 };
+/* A cost row that says more than its lead, which is its first sentence. */
+const saysMore = (r: CostRow) =>
+  r.value.trim().replace(/[.!?]$/, "") !== r.lead;
 /* The facts a decision rests on, read from the data the build checked. */
 function stripHtml(c: Candidate) {
   const count = c.caught.count;
@@ -430,11 +461,22 @@ function stripHtml(c: Candidate) {
         ? ` in ${prList}`
         : `, ${quoted} quoted from ${prList}`;
   const items = [
-    `<li><b>${count}</b> ${count === 1 ? "thread" : "threads"}${sources}</li>`,
-    `<li class="recurs ${c.why.recurs}">${RECURS[c.why.recurs]}</li>`,
+    chip(`<b>${count}</b> ${count === 1 ? "thread" : "threads"}${sources}`),
+    chip(
+      RECURS[c.why.recurs][0],
+      recursTip(c.why.recurs),
+      `recurs ${c.why.recurs}`,
+    ),
     ...c.cost
       .filter((r) => r.lead !== null && r.key !== "newTools")
-      .map((r) => `<li>${prose(r.lead ?? "")}</li>`),
+      .map((r) =>
+        chip(
+          prose(r.lead ?? ""),
+          saysMore(r)
+            ? `<p class="tip-head">${prose(COST_LABELS[r.key])}</p><p>${told(r.value)}</p>`
+            : "",
+        ),
+      ),
   ];
   return `<ul class="strip" aria-label="At a glance">${items.join("")}</ul>`;
 }
@@ -1469,6 +1511,25 @@ const KEYS: Record<string, Decision> = {
   s: "skip",
   l: "later",
 };
+/* Keeps a chip's popover inside the window and above the dock. */
+function fitTip(e: Event) {
+  const tip =
+    e.target instanceof Element
+      ? e.target.closest("li.has-tip")?.querySelector<HTMLElement>(".tip")
+      : null;
+  if (!tip) return;
+  tip.style.setProperty("--shift", "0px");
+  tip.classList.remove("up");
+  const box = tip.getBoundingClientRect();
+  const over = box.right - (document.documentElement.clientWidth - 12);
+  if (over > 0) tip.style.setProperty("--shift", `${-over}px`);
+  tip.classList.toggle(
+    "up",
+    box.bottom > $("dock").getBoundingClientRect().top,
+  );
+}
+document.addEventListener("mouseover", fitTip);
+document.addEventListener("focusin", fitTip);
 document.addEventListener("keydown", (e) => {
   if (RECORD || e.metaKey || e.ctrlKey || e.altKey) return;
   const el = document.activeElement;

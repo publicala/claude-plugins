@@ -108,7 +108,7 @@ The artifact is the rung and the check's shape per candidate, with the message i
 
 A check costs run time, false positives, rigidity and upkeep, so each candidate earns its place. Count by running a scratch version of the check in a throwaway copy of the fresh default branch, dependencies installed: a grep sees only what grep can see, and a tightened rule has to run to show its hits. Make the copy with `git clone --shared --no-checkout . <tmp> && git -C <tmp> checkout --detach "$(git rev-parse origin/<default>)"` after the fetch, and delete `<tmp>` when the count is in. The copy shares the checkout's objects and leaves the user's refs alone. `git worktree add` fails in Claude Code's sandbox, which keeps `.git/worktrees` read-only. Chain the copy and the check with `&&`, so a failed copy never runs the check in the user's checkout. Record per candidate, with the count or the time first and the detail after it:
 
-- **Violations** on the default branch: the count, and whether a tool fixes them. Narrowing a type so the check passes is a fix.
+- **Violations** on the default branch: the count, where they sit when they are few (the file or the class), and whether a tool fixes them. Narrowing a type so the check passes is a fix. Name a PR as `repo#number`, which the page links.
 - **Exceptions** it needs: a suppression at one site, or a path or name left out in the check's config, each with its reason.
 - **False positives** on the tree after narrowing the check to what the rule governs.
 - **Run time** it adds to the lint or test command.
