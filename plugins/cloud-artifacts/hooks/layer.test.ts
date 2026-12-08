@@ -292,8 +292,10 @@ async function runHookIn(
   home: string,
   environment: Record<string, string> = {},
   command = ["sh", HOOK],
+  input = "",
 ) {
   const hook = Bun.spawn(command, {
+    stdin: new TextEncoder().encode(input),
     stdout: "pipe",
     env: {
       PATH: process.env["PATH"] ?? "",
@@ -436,15 +438,23 @@ describe("layer.sh", () => {
     const home = await homeFor(`ada@${DOMAIN}`);
     const plugin = { CLAUDE_PLUGIN_ROOT: join(import.meta.dir, "..") };
 
+    const input = JSON.stringify({ session_id: "session-1" });
+
     const [session, boot] = await Promise.all(
       ["session-start.sh", "layer-boot.sh"].map((script) =>
-        runHookIn(home, plugin, ["sh", "-c", sessionStartCommand(script)]),
+        runHookIn(
+          home,
+          plugin,
+          ["sh", "-c", sessionStartCommand(script)],
+          input,
+        ),
       ),
     );
 
-    expect(session?.applied()["boot"]).toBe(
-      join(session?.installed("1.0.0") ?? "", "boot.sh"),
-    );
+    expect(session?.applied()).toMatchObject({
+      boot: join(session?.installed("1.0.0") ?? "", "boot.sh"),
+      session_id: "session-1",
+    });
     expect(boot?.exitCode).toBe(0);
     expect(readFileSync(join(home, "booted"), "utf8")).toBe("1.0.0\n");
   });

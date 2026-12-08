@@ -90,9 +90,9 @@ The layer puts skills and commands under `CLAUDE_CONFIG_DIR`. The default is `~/
 - **Plugins**: links each plugin's skills into `skills/` and each Markdown file under its `commands/` into the same relative path under the profile's `commands/`. The layer loads skills and commands in the current session. A plugin's hooks, agents and MCP servers need the plugin in the environment's settings.
 - **Executables**: writes a wrapper into `~/.local/bin` that runs the file. If a shared executable has the same name, the hook keeps the shared executable and reports the conflict. `"with": "php"` runs the file with `$CLOUD_LAYERS_PHP`, or `php` when that's unset.
 - **Instructions**: hands `CLAUDE.md` to Claude as session context.
-- **Boot script**: a second SessionStart entry runs the manifest's `boot` script in the background, so the first prompt never waits for it. It waits for the layer hook to record this session start, then runs the script with bash from the package's `repos/` folder (the package root when there's none). `LAYER_DIR` holds the package root and `LAYER_VERSION` the version. The script gets the session's environment and network, and 5 minutes.
+- **Boot script**: a second SessionStart entry runs the manifest's `boot` script in the background, so the first prompt never waits for it. It waits for the layer hook to record this session start, then runs the script with bash from the package's `repos/` folder (the package root when there's none). `LAYER_DIR` holds the package root and `LAYER_VERSION` the version. The script gets the session's environment and network, the layer's executables on `PATH`, and 5 minutes.
 
-A boot script runs once per machine and version, whatever its outcome, so a resumed session on the same machine skips it. Its output goes to `~/.local/state/cloud-layers/boot.log`, and `boot.json` next to it records the outcome. When the script fails or runs past its limit, the hook wakes Claude with a notice that names the log. The notice never quotes the script's output, which can hold anything the script fetched. A service the script starts in the background keeps running.
+A boot script runs once per machine and version, whatever its outcome, so a resumed session on the same machine skips it. Its output goes to `~/.local/state/cloud-layers/boots/{package}/{version}/boot.log`, and `boot.json` next to it records the outcome. When the script fails or runs past its limit, the hook wakes Claude with a notice that names the log. The notice never quotes the script's output, which can hold anything the script fetched. A service the script starts in the background keeps running.
 
 Claude Code reads `${CLAUDE_SKILL_DIR}` in a linked skill as the link's path, and leaves `${CLAUDE_PLUGIN_ROOT}` as it is outside a plugin. The hook makes a copy of each `SKILL.md` or command that uses these variables and fills in the package paths for that entry. Plugins that share a source file each get a copy with their own paths.
 
@@ -110,10 +110,10 @@ The hook records layer runs and cleanup in `~/.local/state/cloud-layers/applied.
 | `CLOUD_LAYERS_DOMAIN` | Required when layers are on. Sets the one email domain eligible for layers |
 | `CLOUD_LAYERS_PHP` | The PHP a `"with": "php"` command runs |
 | `CLOUD_LAYERS_BUDGET_SECONDS` | The layer download's time budget, 45 seconds by default |
-| `CLOUD_LAYERS_BOOT_SECONDS` | The boot script's time limit, 300 seconds by default. Without `timeout` on `PATH`, the hook's own 540-second timeout is the limit |
+| `CLOUD_LAYERS_BOOT_SECONDS` | The boot script's time limit, 300 seconds by default. The hook lowers it to fit its own timeout |
 
 Layers assume one account per home directory.
 
 ## Requirements
 
-`curl`, `jq`, `tar` and `sha256sum` (or `shasum`) on `PATH`. Personal layers also use `realpath`.
+`curl`, `jq`, `tar` and `sha256sum` (or `shasum`) on `PATH`. Personal layers also use `realpath`, and a boot script runs only with `timeout` on `PATH`.
