@@ -46,9 +46,12 @@ store_detect_platform() {
 }
 
 # Unpacks the latest release of a package for store_platform into
-# <root>/<package>/<version>, unless that version is already there. Sets
-# store_version, store_destination and store_downloaded, or sets
-# store_problem and returns 1.
+# <root>/<package>/<version>, unless that version is already there.
+#
+# The caller checks the package name first: lowercase letters, digits and
+# hyphens, not starting with a hyphen, since it becomes a URL path segment
+# and a folder name. On success it sets store_version, store_destination and
+# store_downloaded. On failure it sets store_problem and returns 1.
 store_install() {
   store_package=$1
   store_root=$2

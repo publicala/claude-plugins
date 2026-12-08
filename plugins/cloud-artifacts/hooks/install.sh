@@ -7,7 +7,8 @@
 [ -n "${CLOUD_ARTIFACTS_PACKAGES:-}" ] || exit 0
 
 # shellcheck source=store.sh
-. "$(dirname "$0")/store.sh"
+# The hook runs this file by its full path, so $0 names its directory.
+. "${0%/*}/store.sh"
 
 # The environment's network secret replaces this placeholder on the way out,
 # so the real token never enters the session.
