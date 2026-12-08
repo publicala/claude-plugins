@@ -1556,6 +1556,23 @@ describe("guard build", () => {
     ]);
   });
 
+  test("reads a full name, another scheme and another letter case as the same repository", async () => {
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).repo = "acme/books";
+    firstQuote(changeIn(data.changes, NOW)).url =
+      "http://GitHub.com/Acme/Books/pull/57#discussion_r2011655";
+    const page = await build(data, EXAMPLE);
+
+    expect(page.changes.map((change) => change.repo)).toEqual([
+      "books",
+      "books",
+      "books",
+      "books",
+      "books",
+    ]);
+    expect(page.run.repos).toEqual(["https://github.com/acme/books"]);
+  });
+
   test("names no repository when no thread link holds one", async () => {
     const data = await guardData();
     for (const candidate of data.changes) {
@@ -1775,6 +1792,26 @@ describe("guard build refuses data that would mislead", () => {
           "https://review.example/acme/threads/9";
       },
       `Candidate '${NOW}' names no repository, and this round covers shop and books. Set "repo" to the one its guardrail lands in.`,
+    ],
+    [
+      "a card with no repository when a finding with no guardrail links a second one",
+      (data) => {
+        firstQuote(changeIn(data.changes, NOW)).url =
+          "https://review.example/acme/threads/9";
+        Object.assign(data.none[0] ?? {}, {
+          url: "https://github.com/acme/shop/pull/4",
+        });
+      },
+      `Candidate '${NOW}' names no repository, and this round covers books and shop.`,
+    ],
+    [
+      "a repository name that two repositories of the round answer to",
+      (data) => {
+        firstQuote(changeIn(data.changes, USERS)).url =
+          "https://github.com/other/books/pull/9#discussion_r1";
+        changeIn(data.changes, TOTAL).repo = "books";
+      },
+      `Candidate '${TOTAL}' has "repo" "books", and this round links acme/books and other/books. Set "repo" to the one its guardrail lands in.`,
     ],
     [
       "a not-now candidate with no repository in a round over two",

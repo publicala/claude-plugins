@@ -165,7 +165,7 @@ An edit either replaces lines or inserts new ones:
 | Field | Meaning |
 | --- | --- |
 | `id` | As for changes. Name it by the mistake a session makes. |
-| `repo` | Optional. The repository the guardrail lands in, shown as a label above the title. The build reads it from the candidate's thread links (`.../acme/books/pull/57` gives `books`, or `acme/books` when the round also links another owner's `books`), so set it only when the guardrail lands in another repository, or when no link names one. A guardrail lands in one repository: the build refuses a candidate whose threads sit in two unless `repo` picks one, and a card that names none in a round that covers several. |
+| `repo` | Optional. The repository the guardrail lands in, shown as a label above the title. The build reads it from the candidate's thread links (`.../acme/books/pull/57` gives `books`, or `acme/books` when the round also links another owner's `books`), so set it only when the guardrail lands in another repository, or when no link names one. A name that two repositories of the round share needs its owner. A guardrail lands in one repository: the build refuses a candidate whose threads sit in two unless `repo` picks one, and a card that names none in a round that covers several. |
 | `title` | The rule as what a session writes, in the code's own terms: "Read every order total from `Order::total()`". The title rules every card follows apply, in 60 characters, since the badge shares its line. |
 | `case` | What goes wrong, open under the title: what the code does that the session did not expect, then the damage in one instance. Write a statement with the code as its subject ("A total summed from the lines skips the VAT: a taxed order's invoice bills low."), since an instruction under the title reads as a second rule. When the mistake rests on a fact the reader may not know (a helper that marks a job failed and lets it run on), the case opens with that fact. 110 characters at most. |
 | `recommendation` | `recommended`, `close call` or `low value`, shown as a badge. |
@@ -206,7 +206,7 @@ The build refuses, in a guard run:
 
 - A candidate without `title`, `case`, `recommendation`, `why`, `caught`, `mistake`, `guardrail` or `cost`, with a `skip`, or with a `recommendation` other than the three
 - A candidate or not-now title over 60 characters, or a `case` over 110
-- A `repo` that is not text, a candidate or not-now candidate whose thread links name two repositories and no `repo`, or a card that names no repository in a round that covers several
+- A `repo` that is not text or that two repositories of the round answer to, a candidate or not-now candidate whose thread links name two repositories and no `repo`, or a card that names no repository in a round whose links cover several
 - A `why` without `verdict` or `text`, a `verdict` that is not one sentence of 140 characters at most, a `text` under two sentences, a number above 1 in either that a cost row holds, a `recurs` other than the four, or `seen-again` on a `caught.count` of 1
 - A `rung` that is not a whole number from 1 to 8, or a rung that lacks what the table above requires
 - A `tool` that names a rung ("Static analysis"), a check without `runs`, or a CLAUDE.md line with `runs`

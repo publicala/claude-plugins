@@ -362,7 +362,8 @@ const REPOS = run.repos ?? [];
 /* The address of the repository a text names, as "books" or "acme/books".
    A name that two repositories of the round share names neither. */
 const repoHome = (name: string) => {
-  const homes = REPOS.filter((home) => home.endsWith(`/${name}`));
+  const wanted = `/${name.toLowerCase()}`;
+  const homes = REPOS.filter((home) => home.toLowerCase().endsWith(wanted));
   return homes.length === 1 ? homes[0] : undefined;
 };
 /* A pull request a text names as "books#61" links to it, when a link

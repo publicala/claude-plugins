@@ -332,7 +332,7 @@ interface ChangeContext {
   files: Map<string, LoadedFile>;
   root: string;
   editor: Editor | null;
-  repositories: RepositoryNames;
+  repositories: Repositories;
 }
 
 interface LoadedFile {
@@ -993,11 +993,28 @@ function resolveChange(change: JsonObject, context: ChangeContext): PageChange {
   };
 }
 
-/** A repository's web address and the number in a pull request link. */
-const PULL_REQUEST_LINK = /^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/pull\/(\d+)/;
+/** A repository's web address, its host, owner and name, and the number in a pull request link. */
+const PULL_REQUEST_LINK = /^(https?:\/\/([^/]+\/[^/]+\/[^/]+))\/pull\/(\d+)/;
 
-/** What the page calls each repository of the round, by its web address. */
-type RepositoryNames = ReadonlyMap<string, string>;
+/** A repository a link of the round names. */
+interface Repository {
+  /** Its web address, as the first link to it writes it. */
+  home: string;
+  /** What the page calls it: "books", or "acme/books" when the name is shared. */
+  name: string;
+}
+
+/** The repositories of a round, each under its host, owner and name in lower case. */
+type Repositories = ReadonlyMap<string, Repository>;
+
+/** A link's scheme and its letter case name the same repository. */
+function repositoryIn(url: string): { id: string; home: string } | null {
+  const [, home, path] = PULL_REQUEST_LINK.exec(url) ?? [];
+
+  return home !== undefined && path !== undefined
+    ? { id: path.toLowerCase(), home }
+    : null;
+}
 
 /**
  * Every pull request link in the round's data, read before the data
@@ -1018,32 +1035,49 @@ function pullRequestLinks(value: unknown): string[] {
 }
 
 /** The last parts of a repository's address: its name, then its owner, then its host. */
-const ending = (home: string, parts: number): string =>
-  home.split("/").slice(-parts).join("/");
+const ending = (address: string, parts: number): string =>
+  address.split("/").slice(-parts).join("/");
 
 /**
  * A repository goes by its name ("books"). When two of a round share
  * the name, each takes its owner in front ("acme/books"), so a card
  * and a pull request never read as the other repository's.
  */
-function repositoryNames(links: readonly string[]): RepositoryNames {
-  const homes = [
-    ...new Set(
-      links.flatMap((link) => PULL_REQUEST_LINK.exec(link)?.[1] ?? []),
-    ),
-  ];
+function roundRepositories(links: readonly string[]): Repositories {
+  const homes = new Map<string, string>();
+  for (const link of links) {
+    const repository = repositoryIn(link);
+    if (repository !== null && !homes.has(repository.id)) {
+      homes.set(repository.id, repository.home);
+    }
+  }
+
+  const ids = [...homes.keys()];
+
   return new Map(
-    homes.map((home) => {
+    [...homes].map(([id, home]) => {
       const parts =
         [1, 2].find((count) =>
-          homes.every(
+          ids.every(
             (other) =>
-              other === home || ending(other, count) !== ending(home, count),
+              other === id || ending(other, count) !== ending(id, count),
           ),
         ) ?? 3;
 
-      return [home, ending(home, parts)];
+      return [id, { home, name: ending(home, parts) }];
     }),
+  );
+}
+
+/** The repositories whose address ends in a name, as "books" or "acme/books". */
+function repositoriesNamed(
+  name: string,
+  repositories: Repositories,
+): Repository[] {
+  const wanted = `/${name.toLowerCase()}`;
+
+  return [...repositories].flatMap(([id, repository]) =>
+    `/${id}`.endsWith(wanted) ? [repository] : [],
   );
 }
 
@@ -1053,10 +1087,10 @@ function repositoryNames(links: readonly string[]): RepositoryNames {
  */
 function pullRequestIn(
   url: string,
-  repositories: RepositoryNames,
+  repositories: Repositories,
 ): { repo: string; reference: string } | null {
-  const [, home, number] = PULL_REQUEST_LINK.exec(url) ?? [];
-  const repo = home === undefined ? undefined : repositories.get(home);
+  const repo = repositories.get(repositoryIn(url)?.id ?? "")?.name;
+  const number = PULL_REQUEST_LINK.exec(url)?.[3];
 
   return repo !== undefined && number !== undefined
     ? { repo, reference: `${repo}#${number}` }
@@ -1075,7 +1109,7 @@ function resolveRepo(
   owner: string,
   value: unknown,
   threads: readonly string[],
-  repositories: RepositoryNames,
+  repositories: Repositories,
 ): string | null {
   ensure(
     isOptionalText(value),
@@ -1083,7 +1117,14 @@ function resolveRepo(
   );
 
   if (value !== undefined) {
-    return value;
+    // A name that one repository of the round answers to is that repository.
+    const named = repositoriesNamed(value, repositories);
+    ensure(
+      named.length <= 1,
+      `${owner} has "repo" ${quote(value)}, and this round links ${listNames(named.map((repository) => repository.name))}. Set "repo" to the one its guardrail lands in.`,
+    );
+
+    return named[0]?.name ?? value;
   }
 
   const linked = [
@@ -1108,8 +1149,17 @@ interface RepoCard {
  * A card with no repository on a page that covers several
  * leaves the reader to guess where its files live.
  */
-function ensureEveryCardNamesItsRepo(cards: readonly RepoCard[]): void {
-  const repos = [...new Set(cards.flatMap((card) => card.repo ?? []))];
+function ensureEveryCardNamesItsRepo(
+  cards: readonly RepoCard[],
+  repositories: Repositories,
+): void {
+  // A finding with no guardrail can link a repository that no card names.
+  const repos = [
+    ...new Set([
+      ...cards.flatMap((card) => card.repo ?? []),
+      ...[...repositories.values()].map((repository) => repository.name),
+    ]),
+  ];
   if (repos.length < 2) {
     return;
   }
@@ -1183,7 +1233,7 @@ function resolveGuardrail(owner: string, value: unknown): PageGuardrail {
 function resolveCaught(
   owner: string,
   value: unknown,
-  repositories: RepositoryNames,
+  repositories: Repositories,
 ): PageCaught {
   ensure(
     isRecord(value),
@@ -1669,7 +1719,7 @@ function indexNextItems(next: JsonObject[]): Set<string> {
 function resolveNotNow(
   entries: JsonObject[],
   changes: PageChange[],
-  repositories: RepositoryNames,
+  repositories: Repositories,
 ): PageNotNow[] {
   const items = entries.map((item) => {
     ensure(
@@ -1712,7 +1762,7 @@ function resolveNotNow(
 
 function validateNone(
   rows: JsonObject[],
-  repositories: RepositoryNames,
+  repositories: Repositories,
 ): JsonObject[] {
   for (const row of rows) {
     ensure(
@@ -2044,12 +2094,12 @@ export async function build(
     skill,
   );
   const groups = resolveGroups(listOfObjects(data.groups, "groups"));
-  const repositories =
+  const repositories: Repositories =
     skill === "guard"
-      ? repositoryNames(
+      ? roundRepositories(
           pullRequestLinks([data.changes, data.notNow, data.none]),
         )
-      : new Map<string, string>();
+      : new Map();
   const changes = resolveChanges(
     listOfObjects(data.changes, "changes"),
     skill,
@@ -2067,16 +2117,19 @@ export async function build(
     repositories,
   );
   if (skill === "guard") {
-    ensureEveryCardNamesItsRepo([
-      ...changes.map((change) => ({
-        owner: `Candidate '${change.id}'`,
-        repo: change.repo ?? null,
-      })),
-      ...notNow.map((item) => ({
-        owner: `Not-now candidate '${item.id}'`,
-        repo: item.repo,
-      })),
-    ]);
+    ensureEveryCardNamesItsRepo(
+      [
+        ...changes.map((change) => ({
+          owner: `Candidate '${change.id}'`,
+          repo: change.repo ?? null,
+        })),
+        ...notNow.map((item) => ({
+          owner: `Not-now candidate '${item.id}'`,
+          repo: item.repo,
+        })),
+      ],
+      repositories,
+    );
   }
   ensure(
     changes.length > 0 || notNow.length > 0,
@@ -2122,7 +2175,7 @@ export async function build(
       waiting,
       waitingTokens,
       channel,
-      repos: [...repositories.keys()],
+      repos: [...repositories.values()].map((repository) => repository.home),
     },
     files: [...files.values()].map((file) => file.page),
     groups: [...groups.values()],
