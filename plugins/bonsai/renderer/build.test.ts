@@ -1463,7 +1463,7 @@ describe("guard build", () => {
       recurs: "seen-again",
       verdict: "Recommended: one PHPStan rule holds it, with one exception.",
     });
-    expect(total.case).toStartWith("Invoice a taxed order");
+    expect(total.case).toStartWith("A total summed from the lines");
     expect(total.repo).toBe("books");
     expect(total.tradeoff).toEqual({
       forbids:
@@ -1718,7 +1718,7 @@ describe("guard build refuses data that would mislead", () => {
       (data) => {
         delete changeIn(data.changes, TOTAL).case;
       },
-      `Candidate '${TOTAL}' needs "case": one concrete instance of the mistake`,
+      `Candidate '${TOTAL}' needs "case": what the code does that the session did not expect, then the damage`,
     ],
     [
       "a case that tells a story",
@@ -2863,7 +2863,7 @@ describe("guard page", () => {
     expect(total?.querySelector(".badge")?.textContent).toBe("recommended");
     expect(total?.querySelector(".g-repo")?.textContent).toBe("books");
     expect(total?.querySelector(".g-case")?.textContent).toStartWith(
-      "Invoice a taxed order",
+      "A total summed from the lines",
     );
     expect(total?.querySelector(".tb-tool")?.textContent).toBe(
       "PHPStan custom rule",

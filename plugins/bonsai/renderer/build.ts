@@ -1419,7 +1419,7 @@ function resolveCandidate(
   ensureTitle(owner, candidate.title, { max: MAX_GUARD_TITLE_LENGTH });
   ensure(
     isFilledString(candidate.case),
-    `${owner} needs "case": one concrete instance of the mistake, such as "Refund a discounted order: the refund pays back the full price."`,
+    `${owner} needs "case": what the code does that the session did not expect, then the damage, such as "A refund built from the lines skips the discount: it pays back the full price."`,
   );
 
   const caseLength = shownLength(candidate.case);

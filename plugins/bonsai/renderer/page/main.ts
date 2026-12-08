@@ -395,9 +395,9 @@ const homes = (c: Candidate) =>
     ? c.guardrail.where
     : [...new Set(c.edits.map((e) => e.file))];
 const RECURS: Record<Recurrence, string> = {
-  "framework-default": "the framework's default",
+  "framework-default": "the framework invites it",
   "seen-again": "review saw it again",
-  "code-shows-it": "the code shows the wrong form",
+  "code-shows-it": "nearby code teaches it",
   once: "written once",
 };
 const BRANCH = run.branch ? `\`${run.branch}\`` : "the default branch";

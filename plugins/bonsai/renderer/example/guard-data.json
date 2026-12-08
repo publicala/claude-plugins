@@ -26,7 +26,7 @@
     {
       "id": "order-total-summed-by-hand",
       "title": "Read every order total from `Order::total()`",
-      "case": "Invoice a taxed order: the hand-built total leaves out the VAT and bills low.",
+      "case": "A total summed from the lines skips the discount and the VAT: a taxed order's invoice bills low.",
       "recommendation": "recommended",
       "why": {
         "recurs": "seen-again",
@@ -86,7 +86,7 @@
     {
       "id": "status-as-string",
       "title": "Store order status as the `OrderStatus` enum",
-      "case": "Write `'shiped'` as a status: the order drops out of every filter.",
+      "case": "The `status` column takes any string: `'shiped'` saves, and the order drops out of every filter.",
       "recommendation": "close call",
       "why": {
         "recurs": "code-shows-it",
@@ -138,7 +138,7 @@
     {
       "id": "now-helper",
       "title": "Write `Date::now()` where the code calls `now()`",
-      "case": "Stamp an invoice with `now()`: a search for the clock misses it.",
+      "case": "`now()` and `Date::now()` both read the clock: a search for one misses an invoice stamped with the other.",
       "recommendation": "recommended",
       "why": {
         "recurs": "framework-default",
@@ -181,7 +181,7 @@
     {
       "id": "user-created-over-deleted",
       "title": "Restore a deleted user before creating one for its email",
-      "case": "Invite an email a deleted account holds: a second user row splits its invoices.",
+      "case": "The unique email index skips deleted rows: an invite to a deleted account's email adds a second user.",
       "recommendation": "close call",
       "why": {
         "recurs": "once",
@@ -228,7 +228,7 @@
     {
       "id": "payments-graphql-by-hand",
       "title": "Send payments GraphQL only through `PaymentsClient`",
-      "case": "Refund through `Http::post()`: a retry after a timeout refunds twice.",
+      "case": "A refund sent with `Http::post()` carries no idempotency key: a retry after a timeout refunds twice.",
       "recommendation": "low value",
       "why": {
         "recurs": "once",
