@@ -9,8 +9,11 @@ import {
 } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
+  openSync,
   readFileSync,
   readlinkSync,
   symlinkSync,
@@ -164,6 +167,20 @@ afterEach(async () => {
       .map((path) => rm(path, { recursive: true, force: true })),
   );
 });
+
+// Reads through one descriptor, so the content and the mode come from the same file.
+function fileState(path: string): { content: string; mode: number } {
+  const descriptor = openSync(path, "r");
+
+  try {
+    return {
+      content: readFileSync(descriptor, "utf8"),
+      mode: fstatSync(descriptor).mode,
+    };
+  } finally {
+    closeSync(descriptor);
+  }
+}
 
 async function temporaryDirectory(): Promise<string> {
   const path = await mkdtemp(join(tmpdir(), "cloud-layers-"));
@@ -443,13 +460,12 @@ describe("layer.sh", () => {
     const sibling = join(bin, "tools.new");
     await mkdir(bin, { recursive: true });
     await writeFile(sibling, "Keep this file.\n", { mode: 0o640 });
-    const mode = lstatSync(sibling).mode;
+    const before = fileState(sibling);
 
     await runHookIn(home);
 
     expect(run(join(bin, "tools"))).toBe("tools one two");
-    expect(readFileSync(sibling, "utf8")).toBe("Keep this file.\n");
-    expect(lstatSync(sibling).mode).toBe(mode);
+    expect(fileState(sibling)).toEqual(before);
   });
 
   test.each(["fresh", "reused"])(
@@ -1148,7 +1164,7 @@ describe("layer.sh", () => {
       "note.md",
       "other/note.md",
     ]);
-    expect(lstatSync(nested).isSymbolicLink()).toBe(true);
+    expect(() => readlinkSync(nested)).not.toThrow();
     expect(readFileSync(nested, "utf8")).toBe(
       `${first.installed("1.0.0")}/notes/templates\n`,
     );
