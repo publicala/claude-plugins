@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { editRows, line, similarity, wdiff } from "./page/diff";
+import { editRows, line, pairMarks, similarity, wdiff } from "./page/diff";
 import { esc, plain, plural, prose } from "./page/text";
 
 // The page's pure helpers, run here without a DOM. build.test.ts drives the
@@ -85,6 +85,86 @@ describe("diff", () => {
     expect(editRows([{ n: 1, text: "alpha" }], ["omega"])).toEqual([
       line("del", 1, "alpha"),
       line("ins", "+", "omega"),
+    ]);
+  });
+
+  test("pairMarks marks the line a fix adds, whatever its indentation", () => {
+    expect(
+      pairMarks(
+        "if ($failed) {\n    $this->fail($error);\n}",
+        "    if ($failed) {\n        $this->fail($error);\n\n        return;\n    }",
+      ),
+    ).toEqual([
+      "if ($failed) {\n    $this-&gt;fail($error);\n}",
+      "    if ($failed) {\n        $this-&gt;fail($error);\n\n        <mark>return;</mark>\n    }",
+    ]);
+  });
+
+  test("pairMarks leaves a line that stands for skipped code unmarked", () => {
+    expect(pairMarks("run();\nsave();", "// ...\nrun();\nreturn;")).toEqual([
+      "run();\n<mark>save();</mark>",
+      "// ...\nrun();\n<mark>return;</mark>",
+    ]);
+  });
+
+  test("pairMarks marks the words of a line the fix edits", () => {
+    expect(
+      pairMarks(
+        "$issued = now();\n$total = 1;",
+        "$issued = Date::now();\n$total = 1;",
+      ),
+    ).toEqual([
+      "$issued = now();\n$total = 1;",
+      "$issued = <mark>Date::</mark>now();\n$total = 1;",
+    ]);
+  });
+
+  test("pairMarks marks a moved line in both places", () => {
+    expect(
+      pairMarks("use B;\nuse C;\nuse A;", "use A;\nuse B;\nuse C;"),
+    ).toEqual([
+      "use B;\nuse C;\n<mark>use A;</mark>",
+      "<mark>use A;</mark>\nuse B;\nuse C;",
+    ]);
+  });
+
+  test("pairMarks marks a moved line whole when the fix adds a similar line", () => {
+    expect(
+      pairMarks(
+        "start();\nnotify($order, $user);\nfinish();",
+        "start();\nfinish();\nnotify($receipt, $user);\nnotify($order, $user);",
+      ),
+    ).toEqual([
+      "start();\n<mark>notify($order, $user);</mark>\nfinish();",
+      "start();\nfinish();\n<mark>notify($receipt, $user);</mark>\n<mark>notify($order, $user);</mark>",
+    ]);
+  });
+
+  test("pairMarks keeps the spaces a marked line ends in", () => {
+    expect(
+      pairMarks(
+        "$name = first;  \nrun();",
+        "$name = last;  \nrun();\nsave(); ",
+      ),
+    ).toEqual([
+      "$name = <mark>first</mark>;  \nrun();",
+      "$name = <mark>last</mark>;  \nrun();\n<mark>save();</mark> ",
+    ]);
+  });
+
+  test("pairMarks leaves two samples with no line in common unmarked", () => {
+    expect(
+      pairMarks("Http::post($url, [<b>]);", "$this->payments->refund($order);"),
+    ).toEqual([
+      "Http::post($url, [&lt;b&gt;]);",
+      "$this-&gt;payments-&gt;refund($order);",
+    ]);
+  });
+
+  test("pairMarks takes no anchor from a line of brackets alone", () => {
+    expect(pairMarks("alpha(\n);", "omega[\n);")).toEqual([
+      "alpha(\n);",
+      "omega[\n);",
     ]);
   });
 

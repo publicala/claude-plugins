@@ -1,5 +1,6 @@
 // Diff rows: the lines an edit removes and writes, with word marks on the
-// pairs that read as edits of each other. They touch no DOM.
+// pairs that read as edits of each other, and the same marks for a pair of
+// code blocks. They touch no DOM.
 import type { Line } from "./data";
 import { esc } from "./text";
 
@@ -107,5 +108,81 @@ export function editRows(before: Line[], after: string[]): string[] {
   return [
     ...before.map((l, i) => line("del", l.n, delHtml[i] ?? "")),
     ...after.map((_, j) => line("ins", "+", insHtml[j] ?? "")),
+  ];
+}
+
+/* ---------- a code pair: the wrong code, and the code to write instead ---------- */
+const indent = (text: string): string => /^\s*/.exec(text)?.[0] ?? "";
+const named = (text: string): boolean => /[\p{L}\p{N}]/u.test(text);
+/* "// ..." stands for lines the block leaves out, so it is no part of the fix. */
+const ELISION = /^(?:\/\/|#)?\s*(?:\.\.\.|…)$/;
+/* The spaces a line ends in stay as written: inside a string they are part of its value. */
+const trail = (text: string): string => /\s*$/.exec(text)?.[0] ?? "";
+const whole = (text: string): string =>
+  text.trim() && !ELISION.test(text.trim())
+    ? `${indent(text)}<mark>${esc(text.trim())}</mark>${trail(text)}`
+    : esc(text);
+/* Code lines share their punctuation, so a pair needs more in common than prose. */
+const EDITED_CODE_LINE = 0.6;
+
+/**
+ * Marks what differs between two blocks that show one site, so the eye
+ * lands on the fix. A line both hold in the same order stays plain, a
+ * line the other holds in an edited form gets word marks, and any other
+ * line is marked whole, a moved one in both places. Indentation counts
+ * nothing. Blocks with no line in common show two samples, and get no
+ * marks.
+ */
+export function pairMarks(wrong: string, right: string): [string, string] {
+  const before = wrong.split("\n"),
+    after = right.split("\n");
+  const A = before.map((text) => text.trim()),
+    B = after.map((text) => text.trim());
+  const beforeHtml: (string | null)[] = before.map(() => null),
+    afterHtml: (string | null)[] = after.map(() => null);
+  const dp = lcs(A, B);
+  let anchors = 0,
+    i = 0,
+    j = 0;
+  while (i < A.length && j < B.length) {
+    if (A[i] === B[j]) {
+      beforeHtml[i] = esc(before[i]);
+      afterHtml[j] = esc(after[j]);
+      if (named(A[i] ?? "")) anchors++;
+      i++;
+      j++;
+    } else if (cell(dp, i + 1, j) >= cell(dp, i, j + 1)) i++;
+    else j++;
+  }
+  // A line the other block holds in another place moved. Both places are
+  // marked whole, before a similar line can claim one of them as its edit.
+  for (const [a, removed] of A.entries()) {
+    if (beforeHtml[a] !== null || !removed) continue;
+    const b = B.findIndex(
+      (written, at) => afterHtml[at] === null && written === removed,
+    );
+    if (b === -1) continue;
+    beforeHtml[a] = whole(before[a] ?? "");
+    afterHtml[b] = whole(after[b] ?? "");
+  }
+  let from = 0;
+  for (const [a, removed] of A.entries()) {
+    if (beforeHtml[a] !== null || !removed) continue;
+    for (let b = from; b < B.length; b++) {
+      const written = B[b] ?? "";
+      if (afterHtml[b] !== null || !written) continue;
+      if (similarity(removed, written) < EDITED_CODE_LINE) continue;
+      const [del, ins] = wdiff(removed, written);
+      beforeHtml[a] = indent(before[a] ?? "") + del + trail(before[a] ?? "");
+      afterHtml[b] = indent(after[b] ?? "") + ins + trail(after[b] ?? "");
+      from = b + 1;
+      anchors++;
+      break;
+    }
+  }
+  if (!anchors) return [esc(wrong), esc(right)];
+  return [
+    before.map((text, k) => beforeHtml[k] ?? whole(text)).join("\n"),
+    after.map((text, k) => afterHtml[k] ?? whole(text)).join("\n"),
   ];
 }

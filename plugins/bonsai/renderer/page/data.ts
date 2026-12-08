@@ -47,6 +47,8 @@ export interface Run {
   prs?: string;
   /** Guard runs: the default branch the checks ran on. */
   branch?: string;
+  /** Guard runs: the web address of each repository a link of the round names. */
+  repos?: string[];
   status?: RunStatus;
 }
 
@@ -101,6 +103,8 @@ export interface Quote {
   reviewer: string;
   text: string;
   url: string;
+  /** The thread's pull request, "books#57", when its link names one. */
+  pr: string | null;
 }
 
 export interface Guardrail {
@@ -162,6 +166,8 @@ export interface Change {
   /** An automate change: the check's tool, and the command, hook or CI job that runs it. */
   tool?: string;
   runs?: string;
+  /** Guard runs: the repository the guardrail lands in. */
+  repo?: string | null;
   /** Guard runs: one concrete instance of the mistake, under the title. */
   case?: string;
   /** Prose on a change. A guard candidate carries a `Why` instead. */
@@ -241,12 +247,15 @@ export interface NotNow {
   title: string;
   why: string;
   threads: string[];
+  repo: string | null;
 }
 
 export interface NoGuardrail {
   finding: string;
   verdict: string;
   url?: string;
+  /** The finding's pull request, "books#57", when its link names one. */
+  pr: string | null;
 }
 
 export interface PageData {

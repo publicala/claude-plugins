@@ -491,6 +491,16 @@
     align-items: center;
     gap: 6px 10px;
   }
+  /* Which repository the card is about: a run may cover several. */
+  .g-repo {
+    justify-self: start;
+    font: 600 0.7rem/1 var(--mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink);
+    padding: 3px 6px;
+    border: 1px solid var(--ink);
+  }
   .badge {
     font: 600 0.7rem/1 var(--mono);
     letter-spacing: 0.04em;
@@ -601,6 +611,13 @@
     background: none;
     padding: 0;
     overflow-wrap: normal;
+  }
+  .code mark {
+    color: inherit;
+    background: var(--ins-mark);
+  }
+  .code.wrong mark {
+    background: var(--del-mark);
   }
   .code.msg pre {
     white-space: pre-wrap;
@@ -713,6 +730,73 @@
     color: var(--ink);
     font-weight: 700;
   }
+  .strip li.has-tip {
+    position: relative;
+    cursor: help;
+  }
+  .strip li.has-tip .lead {
+    text-decoration: underline dotted var(--muted);
+    text-underline-offset: 3px;
+  }
+  .strip li.has-tip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  /* What a chip holds beyond its lead, on hover, focus or tap. */
+  .tip {
+    display: none;
+    position: absolute;
+    z-index: 5;
+    top: 100%;
+    left: -1px;
+    translate: var(--shift, 0) 0;
+    width: max-content;
+    max-width: min(46ch, calc(100vw - 32px));
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--ink);
+    background: var(--surface);
+    color: var(--body);
+    font: 400 0.84rem/1.45 var(--sans);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 0.14);
+    cursor: auto;
+  }
+  .tip.up {
+    top: auto;
+    bottom: 100%;
+  }
+  .strip li.has-tip:hover > .tip,
+  .strip li.has-tip:focus-within > .tip {
+    display: grid;
+  }
+  .tip-head {
+    font: 600 0.7rem/1.3 var(--mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ink);
+  }
+  .tip dl {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+  }
+  .tip dl > div {
+    padding-left: 8px;
+    border-left: 3px solid var(--hair);
+  }
+  .tip dl > div.on {
+    border-left-color: var(--accent);
+  }
+  .tip dt {
+    font: 600 0.78rem/1.4 var(--mono);
+    color: var(--ink);
+  }
+  .tip dl > div.on dt {
+    color: var(--accent);
+  }
+  .tip dd {
+    margin: 0;
+  }
   .strip li.recurs {
     border-color: var(--accent);
     color: var(--accent);
@@ -779,6 +863,16 @@
     display: grid;
     gap: 2px;
     font-size: 0.94rem;
+  }
+  .none-pr {
+    margin-top: 14px;
+  }
+  .none-pr h4 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font: 400 0.84rem var(--sans);
+    color: var(--body);
   }
 
   /* diffs */

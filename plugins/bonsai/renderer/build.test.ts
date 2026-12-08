@@ -67,6 +67,7 @@ function exampleData(): Promise<Fixture> {
 interface GuardCandidate {
   id: string;
   lane?: string;
+  repo?: unknown;
   title?: string;
   case?: unknown;
   recommendation?: unknown;
@@ -1287,6 +1288,13 @@ describe("build refuses data that would mislead", () => {
       "Change 'livewire' automates a rule, so it needs \"runs\"",
     ],
     [
+      "a repository on a change outside a guard run",
+      (data) => {
+        setField(changeIn(data.changes, "livewire"), "repo", "books");
+      },
+      "Change 'livewire' has \"repo\", which only a guard run shows.",
+    ],
+    [
       "a case on a change outside a guard run",
       (data) => {
         setField(changeIn(data.changes, "livewire"), "case", "A modal.");
@@ -1447,12 +1455,16 @@ describe("guard build", () => {
       message:
         "Order totals come from Order::total(), which applies discounts and VAT.\nReplace this sum over $order->lines with $order->total().",
     });
-    expect(total.caught).toMatchObject({ count: 3 });
+    expect(total.caught).toMatchObject({
+      count: 3,
+      quotes: [{ pr: "books#57" }, { pr: "books#57" }, { pr: "books#57" }],
+    });
     expect(total.why).toMatchObject({
       recurs: "seen-again",
       verdict: "Recommended: one PHPStan rule holds it, with one exception.",
     });
-    expect(total.case).toStartWith("Invoice a taxed order");
+    expect(total.case).toStartWith("A total summed from the lines");
+    expect(total.repo).toBe("books");
     expect(total.tradeoff).toEqual({
       forbids:
         "Any sum over `$order->lines`, even one that wants the subtotal before discounts. The way past it is `Order::subtotal()`, or a `@phpstan-ignore` with the reason on the line.",
@@ -1487,19 +1499,108 @@ describe("guard build", () => {
       },
       {
         key: "overlap",
-        value: "#61 edits `InvoicePdf.php`. Merge this one after it.",
+        value: "books#61 edits `InvoicePdf.php`. Merge this one after it.",
         lead: null,
       },
     ]);
     expect(page.run.branch).toBe("main");
+    expect(page.run.repos).toEqual(["https://github.com/acme/books"]);
     expect(page.notNow.map((item) => item.id)).toEqual([
       MONEY,
       "import-queue-unnamed",
     ]);
+    expect(page.notNow.map((item) => item.repo)).toEqual(["books", "books"]);
     expect(page.none).toHaveLength(5);
+    expect(page.none.map((row) => row.pr)).toEqual([
+      "books#57",
+      "books#57",
+      "books#57",
+      "books#57",
+      null,
+    ]);
     expect(page.files.map((file) => file.path)).toEqual([
       "app/Users/CLAUDE.md",
     ]);
+  });
+
+  test("lets a candidate name the repository its guardrail lands in", async () => {
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).repo = "shop";
+
+    expect(
+      (await build(data, EXAMPLE)).changes.map((change) => change.repo),
+    ).toEqual(["shop", "books", "books", "books", "books"]);
+  });
+
+  test("names a repository with its owner when two of a round share the name", async () => {
+    const data = await guardData();
+    for (const quoted of changeIn(data.changes, USERS).caught.quotes) {
+      quoted.url = "https://github.com/other/books/pull/9#discussion_r1";
+    }
+    const page = await build(data, EXAMPLE);
+
+    expect(page.changes.map((change) => change.repo)).toEqual([
+      "acme/books",
+      "acme/books",
+      "acme/books",
+      "other/books",
+      "acme/books",
+    ]);
+    expect(changeIn(page.changes, USERS).caught).toMatchObject({
+      quotes: [{ pr: "other/books#9" }],
+    });
+    expect(page.none.map((row) => row.pr)).toContain("acme/books#57");
+    expect(page.run.repos).toEqual([
+      "https://github.com/acme/books",
+      "https://github.com/other/books",
+    ]);
+  });
+
+  test("reads a full name, another scheme and another letter case as the same repository", async () => {
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).repo = "acme/books";
+    firstQuote(changeIn(data.changes, NOW)).url =
+      "http://GitHub.com/Acme/Books/pull/57#discussion_r2011655";
+    const page = await build(data, EXAMPLE);
+
+    expect(page.changes.map((change) => change.repo)).toEqual([
+      "books",
+      "books",
+      "books",
+      "books",
+      "books",
+    ]);
+    expect(page.run.repos).toEqual(["https://github.com/acme/books"]);
+  });
+
+  test("names no repository when no thread link holds one", async () => {
+    const data = await guardData();
+    for (const candidate of data.changes) {
+      for (const quoted of candidate.caught.quotes) {
+        quoted.url = "https://review.example/acme/threads/9";
+      }
+    }
+    data.notNow = [];
+    data.none = [];
+
+    expect(
+      (await build(data, EXAMPLE)).changes.map((change) => change.repo),
+    ).toEqual([null, null, null, null, null]);
+  });
+
+  test("lets a why name a pull request that a cost row names", async () => {
+    const data = await guardData();
+    setWhy(
+      data,
+      "text",
+      "A hand-built total bills low. books#61 moves the same lines, and sessions copy them.",
+    );
+
+    expect(
+      changeIn((await build(data, EXAMPLE)).changes, TOTAL).why,
+    ).toMatchObject({
+      recurs: "seen-again",
+    });
   });
 
   test("fills what a candidate leaves out", async () => {
@@ -1658,7 +1759,7 @@ describe("guard build refuses data that would mislead", () => {
       (data) => {
         delete changeIn(data.changes, TOTAL).case;
       },
-      `Candidate '${TOTAL}' needs "case": one concrete instance of the mistake`,
+      `Candidate '${TOTAL}' needs "case": what the code does that the session did not expect, then the damage`,
     ],
     [
       "a case that tells a story",
@@ -1667,6 +1768,69 @@ describe("guard build refuses data that would mislead", () => {
           `Invoice a taxed order${", and then refund it".repeat(5)}: the total comes out low.`;
       },
       `Candidate '${TOTAL}' has a "case" of 147 characters. Show one instance in 110 or fewer.`,
+    ],
+    [
+      "a repository that is not text",
+      (data) => {
+        changeIn(data.changes, TOTAL).repo = 5;
+      },
+      `Candidate '${TOTAL}' needs "repo" as text: the repository its guardrail lands in`,
+    ],
+    [
+      "a candidate whose threads sit in two repositories",
+      (data) => {
+        firstQuote(changeIn(data.changes, TOTAL)).url =
+          "https://github.com/acme/shop/pull/9#discussion_r2011401";
+      },
+      `Candidate '${TOTAL}' links threads in shop and books, and a guardrail lands in one repository. Set "repo" to that one, or split the candidate in one per repository.`,
+    ],
+    [
+      "a card with no repository in a round over two",
+      (data) => {
+        changeIn(data.changes, TOTAL).repo = "shop";
+        firstQuote(changeIn(data.changes, NOW)).url =
+          "https://review.example/acme/threads/9";
+      },
+      `Candidate '${NOW}' names no repository, and this round covers shop and books. Set "repo" to the one its guardrail lands in.`,
+    ],
+    [
+      "a card with no repository when a finding with no guardrail links a second one",
+      (data) => {
+        firstQuote(changeIn(data.changes, NOW)).url =
+          "https://review.example/acme/threads/9";
+        Object.assign(data.none[0] ?? {}, {
+          url: "https://github.com/acme/shop/pull/4",
+        });
+      },
+      `Candidate '${NOW}' names no repository, and this round covers books and shop.`,
+    ],
+    [
+      "a repository name that two repositories of the round answer to",
+      (data) => {
+        firstQuote(changeIn(data.changes, USERS)).url =
+          "https://github.com/other/books/pull/9#discussion_r1";
+        changeIn(data.changes, TOTAL).repo = "books";
+      },
+      `Candidate '${TOTAL}' has "repo" "books", and this round links acme/books and other/books. Set "repo" to the one its guardrail lands in.`,
+    ],
+    [
+      "CLAUDE.md lines in two repositories",
+      (data) => {
+        data.changes.push({
+          ...structuredClone(changeIn(data.changes, USERS)),
+          id: "user-created-twice",
+          repo: "shop",
+        });
+      },
+      `Candidates '${USERS}' and 'user-created-twice' write CLAUDE.md lines in books and shop, and a round reads its files from one repository, "run.root". Keep one repository's lines in this round, and give the other a round of its own.`,
+    ],
+    [
+      "a not-now candidate with no repository in a round over two",
+      (data) => {
+        changeIn(data.changes, TOTAL).repo = "shop";
+        firstNotNow(data).threads = [];
+      },
+      `Not-now candidate '${MONEY}' names no repository, and this round covers shop and books.`,
     ],
     [
       "a verdict in two sentences",
@@ -2769,8 +2933,9 @@ describe("guard page", () => {
     expect(document.querySelector(".tabs")?.hasAttribute("hidden")).toBe(true);
     expect(document.querySelector(".meter")).toBeNull();
     expect(total?.querySelector(".badge")?.textContent).toBe("recommended");
+    expect(total?.querySelector(".g-repo")?.textContent).toBe("books");
     expect(total?.querySelector(".g-case")?.textContent).toStartWith(
-      "Invoice a taxed order",
+      "A total summed from the lines",
     );
     expect(total?.querySelector(".tb-tool")?.textContent).toBe(
       "PHPStan custom rule",
@@ -2787,11 +2952,11 @@ describe("guard page", () => {
     );
     expect(total?.querySelector(".ifskip")).toBeNull();
     expect(
-      Array.from(total?.querySelectorAll(".strip li") ?? []).map(
+      Array.from(total?.querySelectorAll(".strip .lead") ?? []).map(
         (chip) => chip.textContent,
       ),
     ).toEqual([
-      "3 threads in PR #57",
+      "3 threads in books#57",
       "review saw it again",
       "4 violations, all fixed",
       "1 exception",
@@ -2823,6 +2988,7 @@ describe("guard page", () => {
     expect(
       Array.from(total?.children ?? []).map((node) => node.className),
     ).toEqual([
+      "g-repo",
       "g-head",
       "g-case",
       "toolband",
@@ -2845,11 +3011,11 @@ describe("guard page", () => {
       "Nothing fails when a session breaks it",
     );
     expect(
-      Array.from(users?.querySelectorAll(".strip li") ?? []).map(
+      Array.from(users?.querySelectorAll(".strip .lead") ?? []).map(
         (chip) => chip.textContent,
       ),
     ).toEqual([
-      "1 thread in PR #57",
+      "1 thread in books#57",
       "written once",
       "About 50 tokens",
       "Loads with app/Users/",
@@ -2873,7 +3039,17 @@ describe("guard page", () => {
       document.querySelector(`#card-${USERS} [data-diff]`)?.textContent,
     ).toContain("look for a deleted one");
     expect(document.querySelectorAll("[data-pull]")).toHaveLength(2);
+    expect(
+      Array.from(document.querySelectorAll(".held .g-repo")).map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["books", "books"]);
+    expect(total?.querySelector(".quotes cite a")?.textContent).toBe(
+      "books#57",
+    );
     expect(document.querySelectorAll(".none-list li")).toHaveLength(5);
+    expect(document.querySelectorAll(".none-list")).toHaveLength(1);
+    expect(document.querySelector(".none-pr")).toBeNull();
     expect(document.querySelector(".ships")?.textContent).toContain(
       "labelled guardrail",
     );
@@ -2890,10 +3066,204 @@ describe("guard page", () => {
     expect(errors).toEqual([]);
     expect(
       document.querySelector(`#card-${TOTAL} .strip li`)?.textContent,
-    ).toBe("6 threads, 3 quoted from PR #57");
+    ).toBe("6 threads, 3 quoted from books#57");
     expect(
       document.querySelector(`#card-${TOTAL} .g-folds`)?.textContent,
     ).toContain("3 more threads raised it.");
+    await window.happyDOM.close();
+  });
+
+  test("names every repository of a round over two", async () => {
+    const data = await guardData();
+    const now = changeIn(data.changes, NOW);
+    firstQuote(now).url =
+      "https://github.com/acme/shop/pull/9#discussion_r2011655";
+    const [first, second] = data.none;
+    if (first === undefined || second === undefined) {
+      throw new Error("The guard example has fewer than two findings.");
+    }
+    first.url = "https://github.com/acme/shop/pull/9#discussion_r2011901";
+    second.url = "https://github.com/acme/shop/pull/9#discussion_r2011922";
+    const { window, document, errors } = await openPage(
+      await build(data, EXAMPLE),
+    );
+
+    expect(errors).toEqual([]);
+    expect(
+      Array.from(document.querySelectorAll(".card.guard > .g-repo")).map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["books", "books", "shop", "books", "books"]);
+    expect(document.querySelector(`#card-${NOW} .strip li`)?.textContent).toBe(
+      "1 thread in shop#9",
+    );
+    expect(
+      Array.from(document.querySelectorAll(".none-pr")).map((section) => [
+        section.querySelector("h4")?.textContent,
+        section.querySelectorAll("li").length,
+      ]),
+    ).toEqual([
+      ["shop#9 2 findings", 2],
+      ["books#57 2 findings", 2],
+      ["other findings 1 finding", 1],
+    ]);
+    await window.happyDOM.close();
+  });
+
+  test("links a thread chip to its thread, and several threads to their pull request", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const chipLink = (candidateId: string) =>
+      document
+        .querySelector(`#card-${candidateId} .strip a`)
+        ?.getAttribute("href");
+
+    expect(errors).toEqual([]);
+    expect(chipLink(NOW)).toBe(
+      "https://github.com/acme/books/pull/57#discussion_r2011655",
+    );
+    expect(chipLink(TOTAL)).toBe("https://github.com/acme/books/pull/57");
+    await window.happyDOM.close();
+  });
+
+  test("links a lone thread that names no pull request", async () => {
+    const data = await guardData();
+    firstQuote(changeIn(data.changes, NOW)).url =
+      "https://review.example/acme/threads/9";
+    const { window, document, errors } = await openPage(
+      await build(data, EXAMPLE),
+    );
+    const link = document.querySelector(`#card-${NOW} .strip a`);
+
+    expect(errors).toEqual([]);
+    expect(link?.textContent).toBe("thread");
+    expect(link?.getAttribute("href")).toBe(
+      "https://review.example/acme/threads/9",
+    );
+    await window.happyDOM.close();
+  });
+
+  test("links the pull requests that the round's summary names", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const linksIn = (selector: string) =>
+      Array.from(document.querySelectorAll(`${selector} a`)).map((link) => [
+        link.textContent,
+        link.getAttribute("href"),
+      ]);
+    const pullRequest = ["books#57", "https://github.com/acme/books/pull/57"];
+
+    expect(errors).toEqual([]);
+    expect(linksIn("#title")).toEqual([pullRequest]);
+    expect(linksIn(".outcome")).toEqual([pullRequest]);
+    expect(linksIn(".method")).toEqual([pullRequest]);
+    await window.happyDOM.close();
+  });
+
+  test("links a pull request that a text names", async () => {
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).cost.falsePositives =
+      "None. shop#4 is no repository of this round, `books#9` is, and acme/books#10 names it in full.";
+    const { window, document, errors } = await openPage(
+      await build(data, EXAMPLE),
+    );
+
+    expect(errors).toEqual([]);
+    expect(
+      Array.from(
+        document.querySelectorAll(`#card-${TOTAL} .g-folds .kv a`),
+      ).map((link) => [link.textContent, link.getAttribute("href")]),
+    ).toEqual([
+      ["books#9", "https://github.com/acme/books/pull/9"],
+      ["acme/books#10", "https://github.com/acme/books/pull/10"],
+      ["books#61", "https://github.com/acme/books/pull/61"],
+    ]);
+    await window.happyDOM.close();
+  });
+
+  test("links a pull request by its owner when two repositories share the name", async () => {
+    const data = await guardData();
+    for (const quoted of changeIn(data.changes, USERS).caught.quotes) {
+      quoted.url = "https://github.com/other/books/pull/9#discussion_r1";
+    }
+    changeIn(data.changes, TOTAL).cost.falsePositives =
+      "None. See other/books#9 and acme/books#12.";
+    const { window, document, errors } = await openPage(
+      await build(data, EXAMPLE),
+    );
+
+    expect(errors).toEqual([]);
+    expect(document.querySelector(`#card-${USERS} .g-repo`)?.textContent).toBe(
+      "other/books",
+    );
+    // The overlap row's bare "books#61" could be either repository, so it stays text.
+    expect(
+      Array.from(
+        document.querySelectorAll(`#card-${TOTAL} .g-folds .kv a`),
+      ).map((link) => [link.textContent, link.getAttribute("href")]),
+    ).toEqual([
+      ["other/books#9", "https://github.com/other/books/pull/9"],
+      ["acme/books#12", "https://github.com/acme/books/pull/12"],
+    ]);
+    await window.happyDOM.close();
+  });
+
+  test("opens what a chip holds beyond its lead", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const chips = Array.from(
+      document.querySelectorAll(`#card-${TOTAL} .strip li`),
+    );
+    const [threads, recurs, violations, , runTime] = chips;
+
+    expect(errors).toEqual([]);
+    expect(threads?.querySelector(".tip")).toBeNull();
+    expect(recurs?.getAttribute("tabindex")).toBe("0");
+    expect(
+      Array.from(recurs?.querySelectorAll(".tip dt") ?? []).map(
+        (term) => term.textContent,
+      ),
+    ).toEqual([
+      "the framework invites it",
+      "review saw it again",
+      "nearby code teaches it",
+      "written once",
+    ]);
+    expect(recurs?.querySelector(".tip .on dt")?.textContent).toBe(
+      "review saw it again",
+    );
+    expect(recurs?.querySelector(".tip .on dd")?.textContent).toBe(
+      "Two or more review threads raised it.",
+    );
+    expect(violations?.querySelector(".tip")?.textContent).toBe(
+      "Violations on main4 violations, all fixed. This PR fixes all four.",
+    );
+    // The run time row is one sentence, which the chip already shows.
+    expect(runTime?.textContent).toBe("+1s on composer phpstan");
+    expect(runTime?.querySelector(".tip")).toBeNull();
+    await window.happyDOM.close();
+  });
+
+  test("marks what differs between the wrong code and the code to write", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const marks = (candidateId: string, block: string) =>
+      Array.from(
+        document.querySelectorAll(`#card-${candidateId} .code.${block} mark`),
+      ).map((mark) => mark.textContent);
+
+    expect(errors).toEqual([]);
+    expect(marks(NOW, "wrong")).toEqual([]);
+    expect(marks(NOW, "right")).toEqual(["Date::"]);
+    expect(marks(STATUS, "wrong")).toEqual(["'shiped'"]);
+    expect(marks(STATUS, "right")).toEqual(["OrderStatus::Shipped"]);
+    expect(marks(PAYMENTS, "wrong")).toEqual([]);
+    expect(marks(PAYMENTS, "right")).toEqual([]);
+    expect(document.querySelector(`#card-${TOTAL} .code.msg mark`)).toBeNull();
     await window.happyDOM.close();
   });
 
@@ -2924,9 +3294,9 @@ describe("guard page", () => {
         ?.textContent,
     ).toBe("New tool · ast-grep in CI");
     expect(
-      Array.from(document.querySelectorAll(`#card-${PAYMENTS} .strip li`)).map(
-        (chip) => chip.textContent,
-      ),
+      Array.from(
+        document.querySelectorAll(`#card-${PAYMENTS} .strip .lead`),
+      ).map((chip) => chip.textContent),
     ).not.toContain("ast-grep in CI");
     await window.happyDOM.close();
   });
@@ -2959,17 +3329,43 @@ describe("guard page", () => {
     expect(document.querySelector<HTMLTextAreaElement>("#export")?.value).toBe(
       [
         "Build the bonsai guard of acme/books#57, round 1, with these decisions:",
-        `- ${TOTAL} (rung 3 Static analysis, PHPStan custom rule): build`,
-        `- ${STATUS} (rung 1 Unwritable, Enum cast on Order::$status): later`,
-        `- ${NOW} (rung 2 Auto-fix, Rector FuncCallToStaticCallRector): build`,
-        `- ${USERS} (rung 8 CLAUDE.md line, app/Users/CLAUDE.md new file): build`,
-        `- ${PAYMENTS} (rung 4 Arch or guard test, Pest guard test): skip | note: Fold it into the arch suite.`,
+        `- ${TOTAL} (books, rung 3 Static analysis, PHPStan custom rule): build`,
+        `- ${STATUS} (books, rung 1 Unwritable, Enum cast on Order::$status): later`,
+        `- ${NOW} (books, rung 2 Auto-fix, Rector FuncCallToStaticCallRector): build`,
+        `- ${USERS} (books, rung 8 CLAUDE.md line, app/Users/CLAUDE.md new file): build`,
+        `- ${PAYMENTS} (books, rung 4 Arch or guard test, Pest guard test): skip | note: Fold it into the arch suite.`,
         `- not now ${MONEY}: build anyway`,
       ].join("\n"),
     );
     expect(document.querySelector(".answers")?.textContent).toContain(
       "Build 4",
     );
+    expect(document.querySelector(".answers .g-repo")).toBeNull();
+    await window.happyDOM.close();
+  });
+
+  test("names each repository on the sheet of a round over two", async () => {
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).repo = "shop";
+    const { window, document, errors } = await openPage(
+      await build(data, EXAMPLE),
+    );
+
+    press(document, TOTAL, "apply");
+    press(document, STATUS, "apply");
+    press(document, NOW, "skip");
+    press(document, USERS, "later");
+    press(document, PAYMENTS, "skip");
+    document.querySelector<HTMLInputElement>(`[data-pull="${MONEY}"]`)?.click();
+    document.querySelector<HTMLButtonElement>("#go")?.click();
+
+    expect(errors).toEqual([]);
+    // Build holds two cards and the one pulled back, Skip two cards, Later one.
+    expect(
+      Array.from(document.querySelectorAll(".answers .g-repo")).map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["shop", "books", "books", "books", "books", "books"]);
     await window.happyDOM.close();
   });
 

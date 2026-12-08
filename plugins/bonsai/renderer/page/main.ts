@@ -4,10 +4,12 @@ import type {
   Candidate,
   Change,
   CostKey,
+  CostRow,
   Decision,
   Edit,
   Group,
   Lane,
+  NoGuardrail,
   PageData,
   PageFile,
   Question,
@@ -15,9 +17,9 @@ import type {
   Recurrence,
   ReplaceEdit,
 } from "./data";
-import { editRows, line } from "./diff";
+import { editRows, line, pairMarks } from "./diff";
 import { type Comments, errorCode, type Sample } from "./host";
-import { esc, plain, plural, prose } from "./text";
+import { esc, plain, plural, prose, type Text } from "./text";
 
 declare const D: PageData;
 
@@ -275,9 +277,9 @@ function renderSummary() {
   const st = run.status;
   $("summary").innerHTML = `
       <p class="eyebrow">bonsai ${esc(run.skill)} · ${esc(run.target)} · ${esc(run.date)} · round ${run.round} of ${run.rounds}</p>
-      <h1 id="title">${esc(run.heading)}${run.subject ? ` <span>${esc(run.subject)}</span>` : ""}</h1>
+      <h1 id="title">${esc(run.heading)}${run.subject ? ` <span>${linkRefs(esc(run.subject))}</span>` : ""}</h1>
       ${st ? `<div class="status-banner" role="status"><span><b>${esc(st.state === "applied" ? "Applied" : st.state === "built" ? "Built" : st.state)}</b>${st.date ? ` on ${esc(st.date)}` : ""}. ${prose(st.summary ?? "")}</span>${st.link ? `<a href="${esc(st.link)}" target="_blank" rel="noopener">${esc(st.link)}</a>` : ""}<span class="muted">This page is now the record of the decisions.</span></div>` : ""}
-      <p class="outcome">${prose(run.outcome)}</p>
+      <p class="outcome">${told(run.outcome)}</p>
       ${resident.length ? `<div class="meter"><div class="bar" role="img" id="meter-bar"><span class="keep" id="m-keep"></span><span class="cut" id="m-cut"></span></div><div class="legend" aria-live="polite"><span id="m-text"></span><span id="m-pct"></span></div></div>` : ""}
       <div class="facts">
         ${callIds.length ? `<span class="fact callf"><b>${callIds.length}</b> need your call</span>` : ""}
@@ -289,7 +291,7 @@ function renderSummary() {
         ${run.waiting ? `<span class="fact"><b>${run.waiting}</b> wait for ${LATER_ROUNDS}${run.waitingTokens ? `, about <b>−${fmt(run.waitingTokens)}</b> tokens` : ""}</span>` : ""}
         ${RECORD ? "" : `<span class="fact">about ${plural(minutes, "minute")}</span>`}
       </div>
-      ${GUARD ? `<p class="ships"><b>How they ship:</b> ${prose(run.prs ?? SHIPS)}</p>` : ""}
+      ${GUARD ? `<p class="ships"><b>How they ship:</b> ${told(run.prs ?? SHIPS)}</p>` : ""}
       ${RECORD || !callIds.length ? "" : `<div class="actions"><button class="btn primary" id="start-focus" type="button">Review one by one</button></div>`}`;
   find("start-focus")?.addEventListener("click", () => {
     openFocus(0);
@@ -356,19 +358,39 @@ const redraftHtml = (c: Change) =>
 /* ---------- guard candidates ---------- */
 const ext = (href: string, text: string) =>
   `<a href="${esc(href)}" target="_blank" rel="noopener">${text}</a>`;
-const prLabel = (url: string) => {
-  const pr = /\/pull\/(\d+)/.exec(url);
-  return pr ? `PR #${pr[1] ?? ""}` : "open";
+const REPOS = run.repos ?? [];
+/* The address of the repository a text names, as "books" or "acme/books".
+   A name that two repositories of the round share names neither. */
+const repoHome = (name: string) => {
+  const wanted = `/${name.toLowerCase()}`;
+  const homes = REPOS.filter((home) => home.toLowerCase().endsWith(wanted));
+  return homes.length === 1 ? homes[0] : undefined;
 };
+/* A pull request a text names as "books#61" links to it, when a link
+   of the round names its repository. */
+const linkRefs = (html: string) =>
+  html.replace(
+    /(?<![\w/#.-])((?:[\w.-]+\/)*[\w.-]+)#(\d+)\b/g,
+    (ref, name: string, number: string) => {
+      const home = repoHome(name);
+      return home ? ext(`${home}/pull/${number}`, ref) : ref;
+    },
+  );
+/* Prose of a guard page, with its pull requests linked. */
+const told = (text: Text) => linkRefs(prose(text));
+/* The repository a card's guardrail lands in, when the build knows it. */
+const repoHtml = (repo: string | null | undefined) =>
+  repo ? `<span class="g-repo">${esc(repo)}</span>` : "";
 const kv = (pairs: [string, string][]) =>
   `<table class="kv"><tbody>${pairs.map(([label, value]) => `<tr><th scope="row">${label}</th><td>${value}</td></tr>`).join("")}</tbody></table>`;
+/* `html` is the code, escaped by its caller, with the marks it wants. */
 const codeBlock = (
   kind: string,
   caption: string,
   lang: string | null,
-  text: string,
+  html: string,
 ) =>
-  `<figure class="code ${kind}"><figcaption>${caption}${lang ? `<span>${esc(lang)}</span>` : ""}</figcaption><pre><code>${esc(text)}</code></pre></figure>`;
+  `<figure class="code ${kind}"><figcaption>${caption}${lang ? `<span>${esc(lang)}</span>` : ""}</figcaption><pre><code>${html}</code></pre></figure>`;
 const builtLink = (id: string) => {
   const pr = run.status?.prs?.[id];
   return pr
@@ -380,12 +402,39 @@ const homes = (c: Candidate) =>
   c.guardrail.where.length
     ? c.guardrail.where
     : [...new Set(c.edits.map((e) => e.file))];
-const RECURS: Record<Recurrence, string> = {
-  "framework-default": "the framework's default",
-  "seen-again": "review saw it again",
-  "code-shows-it": "the code shows the wrong form",
-  once: "written once",
+/* Why a fresh session would write the mistake again: the chip, and what it means. */
+const RECURS: Record<Recurrence, [chip: string, means: string]> = {
+  "framework-default": [
+    "the framework invites it",
+    "The framework's own helper or default leads a session to the wrong code.",
+  ],
+  "seen-again": [
+    "review saw it again",
+    "Two or more review threads raised it.",
+  ],
+  "code-shows-it": [
+    "nearby code teaches it",
+    "The code around the change shows the wrong way, and a session copies what it sees.",
+  ],
+  once: [
+    "written once",
+    "One caller wrote it once, and nothing else points to a next time.",
+  ],
 };
+const recursTip = (now: Recurrence) =>
+  `<p class="tip-head">Why a session would write it again</p><dl>${Object.entries(
+    RECURS,
+  )
+    .map(
+      ([key, [chip, means]]) =>
+        `<div${key === now ? ' class="on"' : ""}><dt>${chip}</dt><dd>${means}</dd></div>`,
+    )
+    .join("")}</dl>`;
+/* A chip of the decision strip. One that holds more opens it on hover, focus or tap. */
+const chip = (lead: string, tip = "", cls = "") =>
+  tip
+    ? `<li class="has-tip ${cls}" tabindex="0"><span class="lead">${lead}</span><div class="tip">${tip}</div></li>`
+    : `<li><span class="lead">${lead}</span></li>`;
 const BRANCH = run.branch ? `\`${run.branch}\`` : "the default branch";
 const COST_LABELS: Record<CostKey, string> = {
   violations: `Violations on ${BRANCH}`,
@@ -398,20 +447,18 @@ const COST_LABELS: Record<CostKey, string> = {
   loadsWhen: "Loads when",
   alreadyStated: "Already stated",
 };
+/* A cost row that says more than its lead, which is its first sentence. */
+const saysMore = (r: CostRow) =>
+  r.value.trim().replace(/[.!?]$/, "") !== r.lead;
 /* The facts a decision rests on, read from the data the build checked. */
 function stripHtml(c: Candidate) {
   const count = c.caught.count;
-  const prs = [
-    ...new Set(
-      c.caught.quotes
-        .map((q) => prLabel(q.url))
-        .filter((label) => label !== "open"),
-    ),
-  ];
-  const prList =
-    prs.length === 1
-      ? (prs[0] ?? "")
-      : `PRs ${prs.map((pr) => pr.replace("PR ", "")).join(", ")}`;
+  const prs = [...new Set(c.caught.quotes.flatMap((q) => q.pr ?? []))];
+  // One thread links to itself, and several to their pull request.
+  const only = count === 1 ? c.caught.quotes[0] : undefined;
+  const prList = only?.pr
+    ? ext(only.url, esc(only.pr))
+    : linkRefs(esc(prs.join(", ")));
   // The quotes are a sample of the threads, so their PRs name the sample alone.
   const quoted = c.caught.quotes.length;
   const sources =
@@ -420,12 +467,26 @@ function stripHtml(c: Candidate) {
       : count === quoted
         ? ` in ${prList}`
         : `, ${quoted} quoted from ${prList}`;
+  const threads = count === 1 ? "thread" : "threads";
   const items = [
-    `<li><b>${count}</b> ${count === 1 ? "thread" : "threads"}${sources}</li>`,
-    `<li class="recurs ${c.why.recurs}">${RECURS[c.why.recurs]}</li>`,
+    chip(
+      `<b>${count}</b> ${only && !only.pr ? ext(only.url, threads) : threads}${sources}`,
+    ),
+    chip(
+      RECURS[c.why.recurs][0],
+      recursTip(c.why.recurs),
+      `recurs ${c.why.recurs}`,
+    ),
     ...c.cost
       .filter((r) => r.lead !== null && r.key !== "newTools")
-      .map((r) => `<li>${prose(r.lead ?? "")}</li>`),
+      .map((r) =>
+        chip(
+          prose(r.lead ?? ""),
+          saysMore(r)
+            ? `<p class="tip-head">${prose(COST_LABELS[r.key])}</p><p>${told(r.value)}</p>`
+            : "",
+        ),
+      ),
   ];
   return `<ul class="strip" aria-label="At a glance">${items.join("")}</ul>`;
 }
@@ -479,7 +540,7 @@ const automateBand = (c: Change) =>
     ? toolBandHtml({ tool: c.tool, runs: c.runs })
     : "";
 const quoteHtml = (q: Quote) =>
-  `<li><blockquote>${prose(q.text)}</blockquote><cite><b>${esc(q.reviewer)}</b> · ${ext(q.url, prLabel(q.url))}</cite></li>`;
+  `<li><blockquote>${told(q.text)}</blockquote><cite><b>${esc(q.reviewer)}</b> · ${ext(q.url, esc(q.pr ?? "open"))}</cite></li>`;
 const foldHtml = (title: string, body: string) =>
   `<details class="g-fold"><summary>${title}</summary><div class="g-fold-body">${body}</div></details>`;
 /* What the session that breaks the rule sees, or the line it reads. */
@@ -489,39 +550,41 @@ function showsHtml(c: Candidate) {
     return `<section class="g-sec"><h4>The line <span class="tok num" data-tok="${c.id}">${tokText(c)}</span></h4><div data-diff="${c.id}">${diffHtml(c)}</div></section>`;
   if (!g.message)
     return `<p class="g-note">Rewrites the code on commit, so it prints no message.</p>`;
-  return `<section class="g-sec"><h4>${g.rung === 2 ? "It prints" : "A session that breaks it sees"}</h4>${codeBlock("msg", "Message", "", g.message)}</section>`;
+  return `<section class="g-sec"><h4>${g.rung === 2 ? "It prints" : "A session that breaks it sees"}</h4>${codeBlock("msg", "Message", "", esc(g.message))}</section>`;
 }
 function guardCard(c: Candidate, p = "") {
   const m = c.mistake,
     caught = c.caught;
+  const [wrong, right] = pairMarks(m.wrong, m.right);
   const unquoted = caught.count - caught.quotes.length;
   const tradeoff = c.tradeoff
     ? kv([
-        ["Forbids", prose(c.tradeoff.forbids)],
-        ["Breaks when", prose(c.tradeoff.breaks)],
+        ["Forbids", told(c.tradeoff.forbids)],
+        ["Breaks when", told(c.tradeoff.breaks)],
       ])
     : "";
   const cost = kv(
     c.cost.map((r): [string, string] => [
       prose(COST_LABELS[r.key]),
-      prose(r.value),
+      told(r.value),
     ]),
   );
   return `
     <article class="card guard" id="${p}card-${c.id}" data-id="${c.id}" tabindex="-1">
+      ${repoHtml(c.repo)}
       <div class="g-head"><h3>${prose(c.title)}</h3><span class="badge ${c.recommendation.replace(" ", "-")}">${esc(c.recommendation)}</span></div>
-      <p class="g-case">${prose(c.case)}</p>
+      <p class="g-case">${told(c.case)}</p>
       ${builtLink(c.id)}
       ${candidateBand(c)}
       ${stripHtml(c)}
-      <p class="g-verdict">${prose(c.why.verdict)}</p>
-      <section class="g-sec"><h4>The mistake</h4><div class="pair">${codeBlock("wrong", "Wrong", m.lang, m.wrong)}${codeBlock("right", "Write instead", m.lang, m.right)}</div>${m.note ? `<p class="g-note">${prose(m.note)}</p>` : ""}</section>
+      <p class="g-verdict">${told(c.why.verdict)}</p>
+      <section class="g-sec"><h4>The mistake</h4><div class="pair">${codeBlock("wrong", "Wrong", m.lang, wrong)}${codeBlock("right", "Write instead", m.lang, right)}</div>${m.note ? `<p class="g-note">${told(m.note)}</p>` : ""}</section>
       ${showsHtml(c)}
       <div class="g-folds">
-        ${foldHtml("Why it comes back", `<p class="why">${prose(c.why.text)}</p>`)}
+        ${foldHtml("Why it comes back", `<p class="why">${told(c.why.text)}</p>`)}
         ${foldHtml(c.tradeoff ? "Cost and tradeoffs" : "Cost", tradeoff + cost)}
         ${foldHtml("What reviewers said", `<ul class="quotes">${caught.quotes.map(quoteHtml).join("")}</ul>${unquoted > 0 ? `<p class="g-note">${plural(unquoted, "more thread")} raised it.</p>` : ""}`)}
-        ${c.alternative ? foldHtml("Alternative", `<p>${prose(c.alternative)}</p>`) : ""}
+        ${c.alternative ? foldHtml("Alternative", `<p>${told(c.alternative)}</p>`) : ""}
       </div>
       ${checkHtml(c)}
       ${evidenceHtml(c)}
@@ -535,6 +598,7 @@ const cardFor = (c: Change, p?: string) =>
 /* The candidate as the apply message names it. */
 const guardWhere = (c: Candidate) =>
   [
+    c.repo,
     `rung ${c.guardrail.rung} ${c.guardrail.name}`,
     c.guardrail.tool && plain(c.guardrail.tool),
     ...c.edits.map((e) => `${e.file} ${where(e)}`),
@@ -589,6 +653,19 @@ function groupCard(g: Group, p = "") {
   }
   return `<article class="card group" id="${p}card-${g.id}" data-group="${g.id}" tabindex="-1">${head}${body}</article>`;
 }
+const noneList = (rows: NoGuardrail[]) =>
+  `<ul class="none-list">${rows.map((r) => `<li><span>${prose(r.finding)}</span><span class="muted">${told(r.verdict)}${r.url ? ` ${ext(r.url, "open")}` : ""}</span></li>`).join("")}</ul>`;
+/* Findings from several pull requests read under the one each came from. */
+function noneHtml() {
+  const prs = [...new Set(none.map((r) => r.pr))];
+  if (prs.filter(Boolean).length < 2) return noneList(none);
+  return prs
+    .map((pr) => {
+      const rows = none.filter((r) => r.pr === pr);
+      return `<section class="none-pr"><h4>${repoHtml(pr ?? "other findings")} ${plural(rows.length, "finding")}</h4>${noneList(rows)}</section>`;
+    })
+    .join("");
+}
 function renderDecide() {
   const ready = groupsIn("ready"),
     auto = groupsIn("auto");
@@ -606,13 +683,13 @@ function renderDecide() {
   if (notNow.length) {
     sections.push(`
       <details class="quiet" id="h-notnow" ${notNow.some((n) => S.pull[n.id]) ? "open" : ""}><summary>${plural(notNow.length, "candidate")} not now <span>· the cost gate stopped ${notNow.length === 1 ? "it" : "them"}. Pull one back in to build it anyway</span></summary>
-        <ul class="held">${notNow.map((n) => `<li><div><b>${prose(n.title)}</b><span class="muted">${prose(n.why)}</span>${n.threads.length ? `<span class="muted">${n.threads.map((u, i) => ext(u, n.threads.length > 1 ? `thread ${i + 1}` : "thread")).join(" · ")}</span>` : ""}${builtLink(n.id)}</div><label class="switch"><input type="checkbox" id="pull-${n.id}" data-pull="${n.id}" ${S.pull[n.id] ? "checked" : ""} ${disabled}> <span>Build anyway</span></label></li>`).join("")}</ul>
+        <ul class="held">${notNow.map((n) => `<li><div>${repoHtml(n.repo)}<b>${prose(n.title)}</b><span class="muted">${told(n.why)}</span>${n.threads.length ? `<span class="muted">${n.threads.map((u, i) => ext(u, n.threads.length > 1 ? `thread ${i + 1}` : "thread")).join(" · ")}</span>` : ""}${builtLink(n.id)}</div><label class="switch"><input type="checkbox" id="pull-${n.id}" data-pull="${n.id}" ${S.pull[n.id] ? "checked" : ""} ${disabled}> <span>Build anyway</span></label></li>`).join("")}</ul>
       </details>`);
   }
   if (none.length) {
     sections.push(`
       <details class="quiet"><summary>${plural(none.length, "finding gets", "findings get")} no guardrail <span>· the reason for each</span></summary>
-        <ul class="none-list">${none.map((r) => `<li><span>${prose(r.finding)}</span><span class="muted">${prose(r.verdict)}${r.url ? ` ${ext(r.url, "open")}` : ""}</span></li>`).join("")}</ul>
+        ${noneHtml()}
       </details>`);
   }
   if (ready.length) {
@@ -653,7 +730,7 @@ function renderDecide() {
   }
   if (run.method)
     sections.push(
-      `<details class="quiet"><summary>How bonsai checked <span>· method</span></summary><p class="muted" style="margin-top: 8px; max-width: 68ch">${prose(run.method)}</p></details>`,
+      `<details class="quiet"><summary>How bonsai checked <span>· method</span></summary><p class="muted method" style="margin-top: 8px; max-width: 68ch">${told(run.method)}</p></details>`,
     );
   if (!RECORD)
     sections.push(
@@ -1057,7 +1134,13 @@ function message() {
 /* A row of the answers sheet, with a Change button when it can jump back. */
 const row = (label: string, body: string, jump: string | null) =>
   `<div><dt>${label}</dt><dd>${body}</dd>${jump ? `<button type="button" data-jump="${esc(jump)}">Change</button>` : "<span></span>"}</div>`;
-const names = (list: Change[]) => list.map((c) => prose(c.title)).join("; ");
+/* One rule can hold a card in each repository, so a round over several
+   names the repository next to each title on the sheet. */
+const SEVERAL_REPOS =
+  new Set([...changes, ...notNow].flatMap((c) => c.repo ?? [])).size > 1;
+const titled = (c: { title: string; repo?: string | null }) =>
+  `${SEVERAL_REPOS ? `${repoHtml(c.repo)} ` : ""}${prose(c.title)}`;
+const names = (list: Change[]) => list.map(titled).join("; ");
 const first = (list: Change[]) => must(list[0], "change").id;
 /* Every note and new wording in full, so the sheet (or a screenshot of it) shows
    all the text the message carries. */
@@ -1100,8 +1183,8 @@ function openSheet() {
   const queued = D.next.filter((n) => S.next[n.id]);
   const pulled = notNow.filter((n) => S.pull[n.id]);
   const builds = [
-    ...t.apply.map((c) => prose(c.title)),
-    ...pulled.map((n) => `${prose(n.title)} (not now)`),
+    ...t.apply.map(titled),
+    ...pulled.map((n) => `${titled(n)} (not now)`),
   ];
   $("sheet-in").innerHTML = `
       <h2 id="sheet-title">Check and send</h2>
@@ -1444,6 +1527,28 @@ const KEYS: Record<string, Decision> = {
   s: "skip",
   l: "later",
 };
+/* Keeps a chip's popover inside the window and above the dock. */
+function fitTip(e: Event) {
+  const tip =
+    e.target instanceof Element
+      ? e.target.closest("li.has-tip")?.querySelector<HTMLElement>(".tip")
+      : null;
+  if (!tip) return;
+  tip.style.setProperty("--shift", "0px");
+  tip.classList.remove("up");
+  const box = tip.getBoundingClientRect();
+  const over = box.right - (document.documentElement.clientWidth - 12);
+  if (over > 0) tip.style.setProperty("--shift", `${-over}px`);
+  // A record has no dock, so the window's lower edge is the limit.
+  const dock = $("dock");
+  const floor = dock.hidden
+    ? window.innerHeight
+    : dock.getBoundingClientRect().top;
+  const above = tip.parentElement?.getBoundingClientRect().top ?? 0;
+  tip.classList.toggle("up", box.bottom > floor && above >= box.height);
+}
+document.addEventListener("mouseover", fitTip);
+document.addEventListener("focusin", fitTip);
 document.addEventListener("keydown", (e) => {
   if (RECORD || e.metaKey || e.ctrlKey || e.altKey) return;
   const el = document.activeElement;

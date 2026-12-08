@@ -3,7 +3,7 @@
     "skill": "guard",
     "title": "Acme Books Guardrails",
     "heading": "Acme Books",
-    "subject": "Guardrails from PR #57",
+    "subject": "Guardrails from books#57",
     "target": "acme/books#57",
     "date": "2026-10-21",
     "round": 1,
@@ -11,9 +11,9 @@
     "waiting": 0,
     "root": "repo",
     "editor": null,
-    "outcome": "Turn five mistakes the review of PR #57 caught by hand into checks that fail before the next review.",
+    "outcome": "Turn five mistakes the review of books#57 caught by hand into checks that fail before the next review.",
     "prs": "Each candidate you build becomes its own PR from `main`, labelled `guardrail`. The status enum stacks on a prep PR that fixes its 26 string sites.",
-    "method": "Read the 14 review threads, 3 review bodies and the diff of PR #57, then the `main` branch: Pint, Rector, PHPStan with its custom rules, the Pest arch suite, the pre-commit hook and CI. Measured each candidate's violations, exceptions and run time on `main`.",
+    "method": "Read the 14 review threads, 3 review bodies and the diff of books#57, then the `main` branch: Pint, Rector, PHPStan with its custom rules, the Pest arch suite, the pre-commit hook and CI. Measured each candidate's violations, exceptions and run time on `main`.",
     "branch": "main"
   },
   "files": [
@@ -26,7 +26,7 @@
     {
       "id": "order-total-summed-by-hand",
       "title": "Read every order total from `Order::total()`",
-      "case": "Invoice a taxed order: the hand-built total leaves out the VAT and bills low.",
+      "case": "A total summed from the lines skips the discount and the VAT: a taxed order's invoice bills low.",
       "recommendation": "recommended",
       "why": {
         "recurs": "seen-again",
@@ -80,13 +80,13 @@
         "falsePositives": "None: `Order::total()` is the one sum the rule allows",
         "runTime": "+1s on `composer phpstan`",
         "newTools": "None. PHPStan runs in `composer test` and CI.",
-        "overlap": "#61 edits `InvoicePdf.php`. Merge this one after it."
+        "overlap": "books#61 edits `InvoicePdf.php`. Merge this one after it."
       }
     },
     {
       "id": "status-as-string",
       "title": "Store order status as the `OrderStatus` enum",
-      "case": "Write `'shiped'` as a status: the order drops out of every filter.",
+      "case": "The `status` column takes any string: `'shiped'` saves, and the order drops out of every filter.",
       "recommendation": "close call",
       "why": {
         "recurs": "code-shows-it",
@@ -131,14 +131,14 @@
         "falsePositives": "None: the cast runs on write, so a string that names a status still passes",
         "runTime": "No added run time. The cast runs on write.",
         "newTools": "None",
-        "overlap": "#63 (draft, updated 2026-10-14) adds a `refunded` status. Merge it first, or add the case here."
+        "overlap": "books#63 (draft, updated 2026-10-14) adds a `refunded` status. Merge it first, or add the case here."
       },
       "alternative": "A PHPStan rule that flags string literals passed to `status` needs no prep PR, and leaves the column free to take any string."
     },
     {
       "id": "now-helper",
       "title": "Write `Date::now()` where the code calls `now()`",
-      "case": "Stamp an invoice with `now()`: a search for the clock misses it.",
+      "case": "`now()` and `Date::now()` both read the clock: a search for one misses an invoice stamped with the other.",
       "recommendation": "recommended",
       "why": {
         "recurs": "framework-default",
@@ -181,7 +181,7 @@
     {
       "id": "user-created-over-deleted",
       "title": "Restore a deleted user before creating one for its email",
-      "case": "Invite an email a deleted account holds: a second user row splits its invoices.",
+      "case": "The unique email index skips deleted rows: an invite to a deleted account's email adds a second user.",
       "recommendation": "close call",
       "why": {
         "recurs": "once",
@@ -228,7 +228,7 @@
     {
       "id": "payments-graphql-by-hand",
       "title": "Send payments GraphQL only through `PaymentsClient`",
-      "case": "Refund through `Http::post()`: a retry after a timeout refunds twice.",
+      "case": "A refund sent with `Http::post()` carries no idempotency key: a retry after a timeout refunds twice.",
       "recommendation": "low value",
       "why": {
         "recurs": "once",
