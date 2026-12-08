@@ -128,6 +128,30 @@ describe("diff", () => {
     ]);
   });
 
+  test("pairMarks marks a moved line whole when the fix adds a similar line", () => {
+    expect(
+      pairMarks(
+        "start();\nnotify($order, $user);\nfinish();",
+        "start();\nfinish();\nnotify($receipt, $user);\nnotify($order, $user);",
+      ),
+    ).toEqual([
+      "start();\n<mark>notify($order, $user);</mark>\nfinish();",
+      "start();\nfinish();\n<mark>notify($receipt, $user);</mark>\n<mark>notify($order, $user);</mark>",
+    ]);
+  });
+
+  test("pairMarks keeps the spaces a marked line ends in", () => {
+    expect(
+      pairMarks(
+        "$name = first;  \nrun();",
+        "$name = last;  \nrun();\nsave(); ",
+      ),
+    ).toEqual([
+      "$name = <mark>first</mark>;  \nrun();",
+      "$name = <mark>last</mark>;  \nrun();\n<mark>save();</mark> ",
+    ]);
+  });
+
   test("pairMarks leaves two samples with no line in common unmarked", () => {
     expect(
       pairMarks("Http::post($url, [<b>]);", "$this->payments->refund($order);"),

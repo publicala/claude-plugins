@@ -116,9 +116,11 @@ const indent = (text: string): string => /^\s*/.exec(text)?.[0] ?? "";
 const named = (text: string): boolean => /[\p{L}\p{N}]/u.test(text);
 /* "// ..." stands for lines the block leaves out, so it is no part of the fix. */
 const ELISION = /^(?:\/\/|#)?\s*(?:\.\.\.|…)$/;
+/* The spaces a line ends in stay as written: inside a string they are part of its value. */
+const trail = (text: string): string => /\s*$/.exec(text)?.[0] ?? "";
 const whole = (text: string): string =>
   text.trim() && !ELISION.test(text.trim())
-    ? `${indent(text)}<mark>${esc(text.trim())}</mark>`
+    ? `${indent(text)}<mark>${esc(text.trim())}</mark>${trail(text)}`
     : esc(text);
 /* Code lines share their punctuation, so a pair needs more in common than prose. */
 const EDITED_CODE_LINE = 0.6;
@@ -152,18 +154,27 @@ export function pairMarks(wrong: string, right: string): [string, string] {
     } else if (cell(dp, i + 1, j) >= cell(dp, i, j + 1)) i++;
     else j++;
   }
+  // A line the other block holds in another place moved. Both places are
+  // marked whole, before a similar line can claim one of them as its edit.
+  for (const [a, removed] of A.entries()) {
+    if (beforeHtml[a] !== null || !removed) continue;
+    const b = B.findIndex(
+      (written, at) => afterHtml[at] === null && written === removed,
+    );
+    if (b === -1) continue;
+    beforeHtml[a] = whole(before[a] ?? "");
+    afterHtml[b] = whole(after[b] ?? "");
+  }
   let from = 0;
   for (const [a, removed] of A.entries()) {
     if (beforeHtml[a] !== null || !removed) continue;
     for (let b = from; b < B.length; b++) {
       const written = B[b] ?? "";
       if (afterHtml[b] !== null || !written) continue;
-      // The same line in another place moved: both places are marked whole.
-      if (removed === written) continue;
       if (similarity(removed, written) < EDITED_CODE_LINE) continue;
       const [del, ins] = wdiff(removed, written);
-      beforeHtml[a] = indent(before[a] ?? "") + del;
-      afterHtml[b] = indent(after[b] ?? "") + ins;
+      beforeHtml[a] = indent(before[a] ?? "") + del + trail(before[a] ?? "");
+      afterHtml[b] = indent(after[b] ?? "") + ins + trail(after[b] ?? "");
       from = b + 1;
       anchors++;
       break;
