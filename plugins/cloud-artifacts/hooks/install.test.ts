@@ -279,7 +279,12 @@ describe("install.sh", () => {
     });
 
     expect(requests[0]?.authorization).toBe("Bearer network-secret");
-    expect(run.context).toContain("tool: unable to read the latest release");
+    const lines = run.context.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(
+      /^cloud-artifacts: tool: unable to read the latest release from the store: curl: .*401$/,
+    );
+    expect(lines[1]).toBe("");
     expect(run.exitCode).toBe(0);
   });
 

@@ -21,6 +21,11 @@ store_fetch() {
     --header "Authorization: Bearer $store_token" "$@"
 }
 
+store_trim_error() {
+  store_trailing_whitespace=${1##*[![:space:]]}
+  printf '%s' "${1%"$store_trailing_whitespace"}"
+}
+
 store_file_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
@@ -70,7 +75,7 @@ store_install() {
 
   if [ "$store_latest_result" -ne 0 ]; then
     [ "$store_latest_status" != 404 ] || store_latest_missing=true
-    store_problem="$store_package: unable to read the latest release from the store: $store_manifest"
+    store_problem="$store_package: unable to read the latest release from the store: $(store_trim_error "$store_manifest")"
     return 1
   fi
 
@@ -109,7 +114,7 @@ store_install() {
   store_archive="$store_work/$store_name"
 
   if ! store_error=$(store_fetch --output "$store_archive" "$store_url/v1/$store_package/$store_version/$store_name" 2>&1); then
-    store_problem="$store_package $store_version: download failed: $store_error"
+    store_problem="$store_package $store_version: download failed: $(store_trim_error "$store_error")"
     rm -rf "$store_work"
     return 1
   fi

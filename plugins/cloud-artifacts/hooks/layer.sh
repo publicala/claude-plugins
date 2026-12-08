@@ -444,10 +444,11 @@ apply_layer() {
   fi
 
   if [ -n "$fallback_problem" ]; then
-    report "$fallback_problem. Applied the installed version $version"
+    report "$fallback_problem, so the hook applied the installed version $version"
+  else
+    report "$package $version applied. Skills: $(count "$work/skills"). Commands: $(count "$work/commands"). Executables: $(count "$work/bin")"
   fi
 
-  report "$package $version applied. Skills: $(count "$work/skills"). Commands: $(count "$work/commands"). Executables: $(count "$work/bin")"
   status=applied
 }
 
@@ -480,7 +481,7 @@ fetch_layer() {
 
   if [ "$store_latest_missing" = true ]; then
     mkdir -p "$unpublished" || report "$package: unable to mark the cached layer as unpublished"
-    no_layer
+    no_layer "$package has no published release, so no layer was applied"
     return 1
   fi
 
@@ -507,7 +508,7 @@ fetch_layer() {
 no_layer() {
   status=none
   remove_dropped
-  [ "$#" -eq 0 ] || report "$*"
+  report "$*"
 }
 
 main() {

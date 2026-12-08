@@ -99,7 +99,7 @@ When the account changes, the hook removes all previous layer entries before it 
 
 If you turn layers off or remove the store URL after the hook records a layer run, the hook removes its entries and records why.
 
-A 404 from the package's `latest` lookup means the account has no published layer. The hook removes its entries and blocks fallback for that package until a successful lookup finds a release. For other store failures, including a missing release archive, it uses the newest eligible cached release with a valid manifest.
+A 404 from the package's `latest` lookup means the account has no published layer. The hook reports this in the session, removes the layer's entries, and blocks fallback until a successful lookup finds a release. For other store failures, including a missing release archive, it uses the newest eligible cached release with a valid manifest and reports the failure and the fallback on one line.
 
 The hook records layer runs and cleanup in `~/.local/state/cloud-layers/applied.json`. This file stays on the machine and lists the account, version, links, and reasons for any skipped entries.
 

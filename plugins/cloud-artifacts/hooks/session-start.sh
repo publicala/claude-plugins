@@ -16,7 +16,9 @@ printf '%s\n' "$shared_output" "$layer_output" | jq --slurp '
   select(length > 0) | map(.hookSpecificOutput) |
   {hookSpecificOutput: {
     hookEventName: "SessionStart",
-    additionalContext: (map(.additionalContext // empty) | join("\n")),
+    additionalContext: (
+      map(.additionalContext // empty | sub("[\r\n]+\\z"; "") | select(length > 0)) | join("\n")
+    ),
     reloadSkills: any(.reloadSkills)
   }}
 '

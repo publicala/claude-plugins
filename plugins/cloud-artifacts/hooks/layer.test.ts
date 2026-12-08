@@ -4,6 +4,7 @@ import {
   beforeAll,
   describe,
   expect,
+  setDefaultTimeout,
   test,
 } from "bun:test";
 import { createHash } from "node:crypto";
@@ -14,10 +15,20 @@ import {
   readlinkSync,
   symlinkSync,
 } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import hooks from "./hooks.json";
+
+// A test runs the hook several times as a subprocess, with curl and tar.
+setDefaultTimeout(20_000);
 
 const HOOK = join(import.meta.dir, "layer.sh");
 const TOKEN = "store-token";
@@ -481,11 +492,57 @@ describe("layer.sh", () => {
       expect(session.context).toStartWith(
         `cloud-artifacts: ${shared} 1.0.0 installed`,
       );
-      // Each hook's report keeps its own lines.
-      expect(session.context.split("\n")[0]).not.toContain(PACKAGE);
-      expect(session.context).toContain("so the command tools was not written");
+      const [, layerReport] = session.context.split("\n");
+      expect(layerReport).toStartWith(`cloud-layers: ${PACKAGE}: `);
+      expect(layerReport).toEndWith("so the command tools was not written");
+      expect(session.context).toContain("\n\nInstructions from");
+      expect(session.context).toEndWith(
+        "Answer Acme Books questions in Spanish.",
+      );
       expect(session.reloadsSkills).toBe(true);
       expect(session.applied()["executables"]).toEqual(["tools-php"]);
+    },
+  );
+
+  test.each(["\n\n", null])(
+    "omits empty SessionStart context and keeps the skill reload (%j)",
+    async (emptyContext) => {
+      const directory = await temporaryDirectory();
+      const sessionStart = join(directory, "session-start.sh");
+      const sharedContext = "Shared package ready.\n\n";
+      await Promise.all([
+        copyFile(join(import.meta.dir, "session-start.sh"), sessionStart),
+        writeFile(
+          join(directory, "install.sh"),
+          'printf "%s\\n" "$SHARED_OUTPUT"\n',
+        ),
+        writeFile(
+          join(directory, "layer.sh"),
+          'printf "%s\\n" "$LAYER_OUTPUT"\n',
+        ),
+      ]);
+
+      const session = await runHookIn(
+        directory,
+        {
+          SHARED_OUTPUT: JSON.stringify({
+            hookSpecificOutput: {
+              additionalContext: sharedContext,
+              reloadSkills: false,
+            },
+          }),
+          LAYER_OUTPUT: JSON.stringify({
+            hookSpecificOutput: {
+              additionalContext: emptyContext,
+              reloadSkills: true,
+            },
+          }),
+        },
+        ["sh", sessionStart],
+      );
+
+      expect(session.context).toBe("Shared package ready.");
+      expect(session.reloadsSkills).toBe(true);
     },
   );
 
@@ -531,14 +588,17 @@ describe("layer.sh", () => {
     expect(upgrade.context).not.toContain("Instructions from");
   });
 
-  test("stays silent for an account without a published layer", async () => {
+  test("reports that the account has no published layer", async () => {
     const session = await runHook();
 
-    expect(session.context).toBe("");
+    const reason = `cloud-layers: ${PACKAGE} has no published release, so no layer was applied`;
+    expect(session.context).toBe(`${reason}\n`);
+    expect(session.reloadsSkills).toBe(false);
     expect(session.applied()).toMatchObject({
       status: "none",
       id: "ada",
       version: "",
+      report: [reason],
     });
   });
 
@@ -599,7 +659,9 @@ describe("layer.sh", () => {
       status: "none",
       package: grace,
     });
-    expect(unpublished.context).toBe("");
+    expect(unpublished.context).toBe(
+      `cloud-layers: ${grace} has no published release, so no layer was applied\n`,
+    );
     expect(unpublished.reloadsSkills).toBe(true);
     expect([alpha, note, tools].map((path) => existsSync(path))).toEqual([
       false,
@@ -692,21 +754,27 @@ describe("layer.sh", () => {
     },
   );
 
-  test("applies the installed version when the store cannot answer", async () => {
+  test("reports a 503 and the installed fallback on one line", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
 
-    const offline = await runHookIn(first.home, {
-      CLOUD_ARTIFACTS_URL: "http://127.0.0.1:9/",
-    });
+    latestOverrides.set(PACKAGE, () =>
+      Response.json({ error: "Store unavailable." }, { status: 503 }),
+    );
 
-    expect(offline.context).toContain("Applied the installed version 1.0.0");
+    const offline = await runHookIn(first.home);
+    const [report] = offline.context.split("\n");
+
+    expect(report).toMatch(
+      /^cloud-layers: env-layer-ada: unable to read the latest release from the store: curl: .*503, so the hook applied the installed version 1\.0\.0$/,
+    );
     expect(offline.context).toContain(
       "Answer Acme Books questions in Spanish.",
     );
     expect(offline.applied()).toMatchObject({
       status: "applied",
       version: "1.0.0",
+      report: [report],
     });
   });
 
@@ -723,7 +791,7 @@ describe("layer.sh", () => {
       `/v1/${PACKAGE}/latest`,
       `/v1/${PACKAGE}/2.0.0/${PACKAGE}-v2.0.0-${platform()}.tar.gz`,
     ]);
-    expect(fallback.context).toContain("Applied the installed version 1.0.0");
+    expect(fallback.context).toContain("applied the installed version 1.0.0");
     expect(fallback.context).toContain(
       "Answer Acme Books questions in Spanish.",
     );
@@ -744,7 +812,7 @@ describe("layer.sh", () => {
 
     const blocked = await runHookIn(home, offline);
     expect(blocked.applied()).toMatchObject({ status: "failed", version: "" });
-    expect(blocked.context).not.toContain("Applied the installed version");
+    expect(blocked.context).not.toContain("applied the installed version");
     expect(existsSync(join(home, ".local/bin/tools"))).toBe(false);
 
     await publishLayer("2.0.0", {}, {});
@@ -786,7 +854,7 @@ describe("layer.sh", () => {
       status: "applied",
       version: "1.10.0",
     });
-    expect(session.context).toContain("Applied the installed version 1.10.0");
+    expect(session.context).toContain("applied the installed version 1.10.0");
     expect(session.context).toEndWith("Use the Acme Books catalog.\n");
   });
 
