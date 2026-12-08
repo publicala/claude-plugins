@@ -639,6 +639,27 @@
   .g-verdict b {
     font-weight: 600;
   }
+  .g-sides {
+    display: grid;
+    gap: 4px;
+    max-width: 68ch;
+    margin: 0;
+  }
+  .g-sides > div {
+    display: grid;
+    grid-template-columns: 5.2em 1fr;
+    gap: 10px;
+    align-items: baseline;
+  }
+  .g-sides dt {
+    font: 600 0.7rem/1.4 var(--mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--body);
+  }
+  .g-sides dd {
+    margin: 0;
+  }
   /* The check's tool comes first: the decision starts from what will run. */
   .toolband {
     display: grid;

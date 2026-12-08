@@ -119,6 +119,15 @@ function setWhy(data: GuardFixture, field: string, text: string): void {
   total.why = { ...total.why, [field]: text };
 }
 
+/** Sets fields of the why of a close call. */
+function setCloseCallWhy(
+  data: GuardFixture,
+  fields: Record<string, unknown>,
+): void {
+  const status = changeIn(data.changes, STATUS);
+  status.why = { ...status.why, ...fields };
+}
+
 function firstNotNow(data: GuardFixture): Record<string, unknown> {
   const [item] = data.notNow;
 
@@ -1462,6 +1471,13 @@ describe("guard build", () => {
     expect(total.why).toMatchObject({
       recurs: "seen-again",
       verdict: "Recommended: one PHPStan rule holds it, with one exception.",
+      for: null,
+      against: null,
+    });
+    expect(changeIn(page.changes, STATUS).why).toMatchObject({
+      verdict: null,
+      for: "An enum cast turns a misspelled status into an error at the write.",
+      against: "The cast needs a prep PR before the check can land.",
     });
     expect(total.case).toStartWith("A total summed from the lines");
     expect(total.repo).toBe("books");
@@ -1885,6 +1901,67 @@ describe("guard build refuses data that would mislead", () => {
         );
       },
       `Candidate '${TOTAL}' has a "why.verdict" of 167 characters.`,
+    ],
+    [
+      "a close call with one side",
+      (data) => {
+        setCloseCallWhy(data, { against: undefined });
+      },
+      `Candidate '${STATUS}' is a close call, so it needs "why.for" and "why.against" in place of "why.verdict": what building it buys and what makes it doubtful, in one sentence each.`,
+    ],
+    [
+      "a close call with a verdict in place of its sides",
+      (data) => {
+        setCloseCallWhy(data, {
+          for: undefined,
+          against: undefined,
+          verdict: "Close call: the cast needs a prep PR.",
+        });
+      },
+      `Candidate '${STATUS}' is a close call, so it needs "why.for" and "why.against" in place of "why.verdict"`,
+    ],
+    [
+      "a close call that keeps a verdict beside its sides",
+      (data) => {
+        setCloseCallWhy(data, {
+          verdict: "Close call: the cast needs a prep PR.",
+        });
+      },
+      `Candidate '${STATUS}' is a close call, so it carries no "why.verdict": "why.for" and "why.against" hold its two sides.`,
+    ],
+    [
+      "a side in two sentences",
+      (data) => {
+        setCloseCallWhy(data, {
+          for: "A misspelled status fails. The cast refuses it at the write.",
+        });
+      },
+      `Candidate '${STATUS}' needs "why.for" in one sentence: what building it buys. The rest goes in "why.text".`,
+    ],
+    [
+      "a side that runs on",
+      (data) => {
+        setCloseCallWhy(data, {
+          against: `The cast needs a prep PR${", and one more after it".repeat(5)}.`,
+        });
+      },
+      `Candidate '${STATUS}' has a "why.against" of 140 characters. Say what makes it doubtful in 110 or fewer.`,
+    ],
+    [
+      "a side that repeats a cost row's count",
+      (data) => {
+        setCloseCallWhy(data, {
+          against: "A prep PR must fix 26 strings before the check can land.",
+        });
+      },
+      `Candidate '${STATUS}' says 26 in "why.against", and cost row "violations" holds it.`,
+    ],
+    [
+      "two sides on a candidate that is no close call",
+      (data) => {
+        setWhy(data, "for", "One PHPStan rule holds it.");
+      },
+      `Candidate '${TOTAL}' carries "why.for" or "why.against", which hold the two sides of a close call. Say what the recommendation rests on in "why.verdict".`,
     ],
     [
       "a why that repeats a cost row's count",
@@ -3082,6 +3159,29 @@ describe("guard page", () => {
     expect(document.querySelector(".ships")?.textContent).toContain(
       "labelled guardrail",
     );
+    await window.happyDOM.close();
+  });
+
+  test("gives the two sides of a close call in place of a verdict", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const sides = document.querySelector(`#card-${STATUS} .g-sides`);
+
+    expect(errors).toEqual([]);
+    expect(
+      Array.from(sides?.querySelectorAll("dt, dd") ?? []).map(
+        (part) => part.textContent,
+      ),
+    ).toEqual([
+      "For",
+      "An enum cast turns a misspelled status into an error at the write.",
+      "Against",
+      "The cast needs a prep PR before the check can land.",
+    ]);
+    expect(sides?.previousElementSibling?.className).toBe("strip");
+    expect(document.querySelector(`#card-${STATUS} .g-verdict`)).toBeNull();
+    expect(document.querySelector(`#card-${TOTAL} .g-sides`)).toBeNull();
     await window.happyDOM.close();
   });
 
