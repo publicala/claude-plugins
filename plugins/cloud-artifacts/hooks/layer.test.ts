@@ -334,6 +334,18 @@ async function runHook(environment: Record<string, string> = {}) {
   return runHookIn(await homeFor("Ada@Acme-Books.example"), environment);
 }
 
+function sessionStartCommand(script: string): string {
+  const command = hooks.hooks.SessionStart.flatMap((entry) => entry.hooks).find(
+    (hook) => hook.command.endsWith(`/hooks/${script}"`),
+  )?.command;
+
+  if (command === undefined) {
+    throw new Error(`hooks.json has no SessionStart command for ${script}.`);
+  }
+
+  return command;
+}
+
 function run(command: string, environment: Record<string, string> = {}) {
   const child = Bun.spawnSync([command, "one", "two"], {
     env: { PATH: "/usr/bin:/bin", ...environment },
@@ -406,6 +418,35 @@ describe("layer.sh", () => {
       skipped: [],
     });
     expect(session.applied()["claude_md_characters"]).toBeGreaterThan(40);
+  });
+
+  test("runs the boot script after the layer applies when both SessionStart entries start together", async () => {
+    await publishLayer(
+      "1.0.0",
+      { ...fullManifest, boot: "boot.sh" },
+      {
+        ...fullFiles,
+        "boot.sh": {
+          content:
+            '#!/usr/bin/env bash\nset -euo pipefail\n\ntest -L "$HOME/.claude/skills/alpha"\necho "$LAYER_VERSION" > "$HOME/booted"\n',
+          executable: true,
+        },
+      },
+    );
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const plugin = { CLAUDE_PLUGIN_ROOT: join(import.meta.dir, "..") };
+
+    const [session, boot] = await Promise.all(
+      ["session-start.sh", "layer-boot.sh"].map((script) =>
+        runHookIn(home, plugin, ["sh", "-c", sessionStartCommand(script)]),
+      ),
+    );
+
+    expect(session?.applied()["boot"]).toBe(
+      join(session?.installed("1.0.0") ?? "", "boot.sh"),
+    );
+    expect(boot?.exitCode).toBe(0);
+    expect(readFileSync(join(home, "booted"), "utf8")).toBe("1.0.0\n");
   });
 
   test("writes commands that run the layer's files", async () => {
@@ -482,9 +523,7 @@ describe("layer.sh", () => {
         expect(run(join(home, ".local/bin/tools"))).toBe("tools one two");
         requests.length = 0;
       }
-      const commands = hooks.hooks.SessionStart.flatMap((entry) => entry.hooks);
-      expect(commands).toHaveLength(1);
-      const command = commands[0]?.command ?? "";
+      const command = sessionStartCommand("session-start.sh");
 
       const session = await runHookIn(
         home,

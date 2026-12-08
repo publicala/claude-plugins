@@ -45,6 +45,7 @@ id=''
 package=''
 version=''
 destination=''
+boot_script=''
 fallback_problem=''
 status=failed
 newline='
@@ -428,8 +429,12 @@ apply_layer() {
   remove_dropped
   add_bin_directory_to_path
 
-  if [ -n "$boot" ] && { ! is_package_path "$boot" || [ ! -f "$destination/$boot" ]; }; then
-    skip "the boot script '$boot' is not a file of the package"
+  if [ -n "$boot" ]; then
+    if is_package_path "$boot" && [ -f "$destination/$boot" ]; then
+      boot_script="$destination/$boot"
+    else
+      skip "the boot script '$boot' is not a file of the package"
+    fi
   fi
 
   if [ -n "$claude_md" ]; then
@@ -587,13 +592,14 @@ record_state() {
   jq --null-input \
     --arg status "$status" --arg email "$email" --arg id "$id" \
     --arg package "$package" --arg version "$version" --arg directory "$destination" \
+    --arg boot "$boot_script" \
     --arg applied_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --arg claude_md "$(cat "$work/context" 2>/dev/null)" \
     --rawfile skills "$work/skills" --rawfile commands "$work/commands" \
     --rawfile bin "$work/bin" --rawfile skipped "$work/skipped" --rawfile report "$work/report" \
     'def lines: split("\n") | map(select(. != ""));
      {status: $status, email: $email, id: $id, package: $package, version: $version,
-      directory: $directory, applied_at: $applied_at,
+      directory: $directory, boot: $boot, applied_at: $applied_at,
       skills: ($skills | lines), commands: ($commands | lines), executables: ($bin | lines),
       claude_md_characters: ($claude_md | length), skipped: ($skipped | lines), report: ($report | lines)}' \
     >"$state" && mv "$state" "$state_file"
