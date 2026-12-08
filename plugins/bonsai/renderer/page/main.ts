@@ -277,9 +277,9 @@ function renderSummary() {
   const st = run.status;
   $("summary").innerHTML = `
       <p class="eyebrow">bonsai ${esc(run.skill)} · ${esc(run.target)} · ${esc(run.date)} · round ${run.round} of ${run.rounds}</p>
-      <h1 id="title">${esc(run.heading)}${run.subject ? ` <span>${esc(run.subject)}</span>` : ""}</h1>
+      <h1 id="title">${esc(run.heading)}${run.subject ? ` <span>${linkRefs(esc(run.subject))}</span>` : ""}</h1>
       ${st ? `<div class="status-banner" role="status"><span><b>${esc(st.state === "applied" ? "Applied" : st.state === "built" ? "Built" : st.state)}</b>${st.date ? ` on ${esc(st.date)}` : ""}. ${prose(st.summary ?? "")}</span>${st.link ? `<a href="${esc(st.link)}" target="_blank" rel="noopener">${esc(st.link)}</a>` : ""}<span class="muted">This page is now the record of the decisions.</span></div>` : ""}
-      <p class="outcome">${prose(run.outcome)}</p>
+      <p class="outcome">${told(run.outcome)}</p>
       ${resident.length ? `<div class="meter"><div class="bar" role="img" id="meter-bar"><span class="keep" id="m-keep"></span><span class="cut" id="m-cut"></span></div><div class="legend" aria-live="polite"><span id="m-text"></span><span id="m-pct"></span></div></div>` : ""}
       <div class="facts">
         ${callIds.length ? `<span class="fact callf"><b>${callIds.length}</b> need your call</span>` : ""}
@@ -467,8 +467,11 @@ function stripHtml(c: Candidate) {
       : count === quoted
         ? ` in ${prList}`
         : `, ${quoted} quoted from ${prList}`;
+  const threads = count === 1 ? "thread" : "threads";
   const items = [
-    chip(`<b>${count}</b> ${count === 1 ? "thread" : "threads"}${sources}`),
+    chip(
+      `<b>${count}</b> ${only && !only.pr ? ext(only.url, threads) : threads}${sources}`,
+    ),
     chip(
       RECURS[c.why.recurs][0],
       recursTip(c.why.recurs),
@@ -727,7 +730,7 @@ function renderDecide() {
   }
   if (run.method)
     sections.push(
-      `<details class="quiet"><summary>How bonsai checked <span>· method</span></summary><p class="muted" style="margin-top: 8px; max-width: 68ch">${prose(run.method)}</p></details>`,
+      `<details class="quiet"><summary>How bonsai checked <span>· method</span></summary><p class="muted method" style="margin-top: 8px; max-width: 68ch">${told(run.method)}</p></details>`,
     );
   if (!RECORD)
     sections.push(
@@ -1131,7 +1134,13 @@ function message() {
 /* A row of the answers sheet, with a Change button when it can jump back. */
 const row = (label: string, body: string, jump: string | null) =>
   `<div><dt>${label}</dt><dd>${body}</dd>${jump ? `<button type="button" data-jump="${esc(jump)}">Change</button>` : "<span></span>"}</div>`;
-const names = (list: Change[]) => list.map((c) => prose(c.title)).join("; ");
+/* One rule can hold a card in each repository, so a round over several
+   names the repository next to each title on the sheet. */
+const SEVERAL_REPOS =
+  new Set([...changes, ...notNow].flatMap((c) => c.repo ?? [])).size > 1;
+const titled = (c: { title: string; repo?: string | null }) =>
+  `${SEVERAL_REPOS ? `${repoHtml(c.repo)} ` : ""}${prose(c.title)}`;
+const names = (list: Change[]) => list.map(titled).join("; ");
 const first = (list: Change[]) => must(list[0], "change").id;
 /* Every note and new wording in full, so the sheet (or a screenshot of it) shows
    all the text the message carries. */
@@ -1174,8 +1183,8 @@ function openSheet() {
   const queued = D.next.filter((n) => S.next[n.id]);
   const pulled = notNow.filter((n) => S.pull[n.id]);
   const builds = [
-    ...t.apply.map((c) => prose(c.title)),
-    ...pulled.map((n) => `${prose(n.title)} (not now)`),
+    ...t.apply.map(titled),
+    ...pulled.map((n) => `${titled(n)} (not now)`),
   ];
   $("sheet-in").innerHTML = `
       <h2 id="sheet-title">Check and send</h2>
@@ -1530,10 +1539,13 @@ function fitTip(e: Event) {
   const box = tip.getBoundingClientRect();
   const over = box.right - (document.documentElement.clientWidth - 12);
   if (over > 0) tip.style.setProperty("--shift", `${-over}px`);
-  tip.classList.toggle(
-    "up",
-    box.bottom > $("dock").getBoundingClientRect().top,
-  );
+  // A record has no dock, so the window's lower edge is the limit.
+  const dock = $("dock");
+  const floor = dock.hidden
+    ? window.innerHeight
+    : dock.getBoundingClientRect().top;
+  const above = tip.parentElement?.getBoundingClientRect().top ?? 0;
+  tip.classList.toggle("up", box.bottom > floor && above >= box.height);
 }
 document.addEventListener("mouseover", fitTip);
 document.addEventListener("focusin", fitTip);

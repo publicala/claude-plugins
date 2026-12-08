@@ -3127,6 +3127,41 @@ describe("guard page", () => {
     await window.happyDOM.close();
   });
 
+  test("links a lone thread that names no pull request", async () => {
+    const data = await guardData();
+    firstQuote(changeIn(data.changes, NOW)).url =
+      "https://review.example/acme/threads/9";
+    const { window, document, errors } = await openPage(
+      await build(data, EXAMPLE),
+    );
+    const link = document.querySelector(`#card-${NOW} .strip a`);
+
+    expect(errors).toEqual([]);
+    expect(link?.textContent).toBe("thread");
+    expect(link?.getAttribute("href")).toBe(
+      "https://review.example/acme/threads/9",
+    );
+    await window.happyDOM.close();
+  });
+
+  test("links the pull requests that the round's summary names", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const linksIn = (selector: string) =>
+      Array.from(document.querySelectorAll(`${selector} a`)).map((link) => [
+        link.textContent,
+        link.getAttribute("href"),
+      ]);
+    const pullRequest = ["books#57", "https://github.com/acme/books/pull/57"];
+
+    expect(errors).toEqual([]);
+    expect(linksIn("#title")).toEqual([pullRequest]);
+    expect(linksIn(".outcome")).toEqual([pullRequest]);
+    expect(linksIn(".method")).toEqual([pullRequest]);
+    await window.happyDOM.close();
+  });
+
   test("links a pull request that a text names", async () => {
     const data = await guardData();
     changeIn(data.changes, TOTAL).cost.falsePositives =
@@ -3305,6 +3340,32 @@ describe("guard page", () => {
     expect(document.querySelector(".answers")?.textContent).toContain(
       "Build 4",
     );
+    expect(document.querySelector(".answers .g-repo")).toBeNull();
+    await window.happyDOM.close();
+  });
+
+  test("names each repository on the sheet of a round over two", async () => {
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).repo = "shop";
+    const { window, document, errors } = await openPage(
+      await build(data, EXAMPLE),
+    );
+
+    press(document, TOTAL, "apply");
+    press(document, STATUS, "apply");
+    press(document, NOW, "skip");
+    press(document, USERS, "later");
+    press(document, PAYMENTS, "skip");
+    document.querySelector<HTMLInputElement>(`[data-pull="${MONEY}"]`)?.click();
+    document.querySelector<HTMLButtonElement>("#go")?.click();
+
+    expect(errors).toEqual([]);
+    // Build holds two cards and the one pulled back, Skip two cards, Later one.
+    expect(
+      Array.from(document.querySelectorAll(".answers .g-repo")).map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["shop", "books", "books", "books", "books", "books"]);
     await window.happyDOM.close();
   });
 
