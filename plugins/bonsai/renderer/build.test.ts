@@ -3075,6 +3075,26 @@ describe("guard page", () => {
     await window.happyDOM.close();
   });
 
+  test("marks what differs between the wrong code and the code to write", async () => {
+    const { window, document, errors } = await openPage(
+      await build(await guardData(), EXAMPLE),
+    );
+    const marks = (candidateId: string, block: string) =>
+      Array.from(
+        document.querySelectorAll(`#card-${candidateId} .code.${block} mark`),
+      ).map((mark) => mark.textContent);
+
+    expect(errors).toEqual([]);
+    expect(marks(NOW, "wrong")).toEqual([]);
+    expect(marks(NOW, "right")).toEqual(["Date::"]);
+    expect(marks(STATUS, "wrong")).toEqual(["'shiped'"]);
+    expect(marks(STATUS, "right")).toEqual(["OrderStatus::Shipped"]);
+    expect(marks(PAYMENTS, "wrong")).toEqual([]);
+    expect(marks(PAYMENTS, "right")).toEqual([]);
+    expect(document.querySelector(`#card-${TOTAL} .code.msg mark`)).toBeNull();
+    await window.happyDOM.close();
+  });
+
   test("raises no new-tool flag when the new tools row says there are none", async () => {
     const data = await guardData();
     changeIn(data.changes, TOTAL).cost.newTools =

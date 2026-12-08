@@ -16,7 +16,7 @@ import type {
   Recurrence,
   ReplaceEdit,
 } from "./data";
-import { editRows, line } from "./diff";
+import { editRows, line, pairMarks } from "./diff";
 import { type Comments, errorCode, type Sample } from "./host";
 import { esc, plain, plural, prose, type Text } from "./text";
 
@@ -375,13 +375,14 @@ const repoHtml = (repo: string | null | undefined) =>
   repo ? `<span class="g-repo">${esc(repo)}</span>` : "";
 const kv = (pairs: [string, string][]) =>
   `<table class="kv"><tbody>${pairs.map(([label, value]) => `<tr><th scope="row">${label}</th><td>${value}</td></tr>`).join("")}</tbody></table>`;
+/* `html` is the code, escaped by its caller, with the marks it wants. */
 const codeBlock = (
   kind: string,
   caption: string,
   lang: string | null,
-  text: string,
+  html: string,
 ) =>
-  `<figure class="code ${kind}"><figcaption>${caption}${lang ? `<span>${esc(lang)}</span>` : ""}</figcaption><pre><code>${esc(text)}</code></pre></figure>`;
+  `<figure class="code ${kind}"><figcaption>${caption}${lang ? `<span>${esc(lang)}</span>` : ""}</figcaption><pre><code>${html}</code></pre></figure>`;
 const builtLink = (id: string) => {
   const pr = run.status?.prs?.[id];
   return pr
@@ -497,11 +498,12 @@ function showsHtml(c: Candidate) {
     return `<section class="g-sec"><h4>The line <span class="tok num" data-tok="${c.id}">${tokText(c)}</span></h4><div data-diff="${c.id}">${diffHtml(c)}</div></section>`;
   if (!g.message)
     return `<p class="g-note">Rewrites the code on commit, so it prints no message.</p>`;
-  return `<section class="g-sec"><h4>${g.rung === 2 ? "It prints" : "A session that breaks it sees"}</h4>${codeBlock("msg", "Message", "", g.message)}</section>`;
+  return `<section class="g-sec"><h4>${g.rung === 2 ? "It prints" : "A session that breaks it sees"}</h4>${codeBlock("msg", "Message", "", esc(g.message))}</section>`;
 }
 function guardCard(c: Candidate, p = "") {
   const m = c.mistake,
     caught = c.caught;
+  const [wrong, right] = pairMarks(m.wrong, m.right);
   const unquoted = caught.count - caught.quotes.length;
   const tradeoff = c.tradeoff
     ? kv([
@@ -524,7 +526,7 @@ function guardCard(c: Candidate, p = "") {
       ${candidateBand(c)}
       ${stripHtml(c)}
       <p class="g-verdict">${told(c.why.verdict)}</p>
-      <section class="g-sec"><h4>The mistake</h4><div class="pair">${codeBlock("wrong", "Wrong", m.lang, m.wrong)}${codeBlock("right", "Write instead", m.lang, m.right)}</div>${m.note ? `<p class="g-note">${told(m.note)}</p>` : ""}</section>
+      <section class="g-sec"><h4>The mistake</h4><div class="pair">${codeBlock("wrong", "Wrong", m.lang, wrong)}${codeBlock("right", "Write instead", m.lang, right)}</div>${m.note ? `<p class="g-note">${told(m.note)}</p>` : ""}</section>
       ${showsHtml(c)}
       <div class="g-folds">
         ${foldHtml("Why it comes back", `<p class="why">${told(c.why.text)}</p>`)}

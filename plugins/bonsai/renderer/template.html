@@ -612,6 +612,13 @@
     padding: 0;
     overflow-wrap: normal;
   }
+  .code mark {
+    color: inherit;
+    background: var(--ins-mark);
+  }
+  .code.wrong mark {
+    background: var(--del-mark);
+  }
   .code.msg pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
