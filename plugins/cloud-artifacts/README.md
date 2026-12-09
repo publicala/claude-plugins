@@ -65,9 +65,9 @@ Each archive holds one top-level directory named after the package. Package name
 
 A shared cloud environment gives every member the same setup. A layer adds one person's own: their skills, commands, executables, instructions and boot script, in their sessions only.
 
-Set `CLOUD_LAYERS=1` and `CLOUD_LAYERS_DOMAIN=acme-books.example` on the environment. After installing shared packages, the SessionStart hook reads the Claude account's email and uses its local part to look up `env-layer-{id}`. For `ada@acme-books.example`, that's `env-layer-ada`.
+Set `CLOUD_LAYERS=1` and `CLOUD_LAYERS_DOMAIN=acme-books.example` on the environment. After installing shared packages, the SessionStart hook reads the Claude account's email from the profile's `.claude.json` (in `CLAUDE_CONFIG_DIR` when it's set, `~/.claude.json` otherwise) and uses its local part to look up `env-layer-{id}`. For `ada@acme-books.example`, that's `env-layer-ada`.
 
-The hook requires an exact email domain match and a local part made of lowercase letters, digits and hyphens. When the domain is missing or the account belongs to a different domain, the hook clears any previous layer entries and records why it skipped the layer.
+The hook lowercases the email and `CLOUD_LAYERS_DOMAIN` before it compares them. It requires an exact domain match and a local part made of lowercase letters, digits and hyphens that doesn't start with a hyphen. When the domain is missing or the account belongs to a different domain, the hook clears any previous layer entries and records why it skipped the layer.
 
 The package holds a `manifest.json` at its top. All paths must resolve inside the package.
 
@@ -97,6 +97,8 @@ A boot script runs once per machine and version, whatever its outcome, so a resu
 Claude Code reads `${CLAUDE_SKILL_DIR}` in a linked skill as the link's path, and leaves `${CLAUDE_PLUGIN_ROOT}` as it is outside a plugin. The hook makes a copy of each `SKILL.md` or command that uses these variables and fills in the package paths for that entry. Plugins that share a source file each get a copy with their own paths.
 
 When the account changes, the hook removes all previous layer entries before it contacts the store. A new version for the same account removes entries it drops. The hook leaves files from other sources in place and reports conflicts.
+
+When the hook can't write the link or the expanded copy of an entry the new version declares, it reports that, and cleanup leaves the earlier version's entry.
 
 If you turn layers off or remove the store URL after the hook records a layer run, the hook removes its entries and records why.
 

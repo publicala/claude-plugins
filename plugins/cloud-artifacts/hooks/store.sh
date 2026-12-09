@@ -21,9 +21,15 @@ store_fetch() {
     --header "Authorization: Bearer $store_token" "$@"
 }
 
+# Keeps one line, so a report stays on one line: curl's diagnostic, which
+# can follow part of a body, or else the first line. The C locale reads a
+# body cut inside a multibyte character.
 store_trim_error() {
-  store_trailing_whitespace=${1##*[![:space:]]}
-  printf '%s' "${1%"$store_trailing_whitespace"}"
+  store_error_line=$(printf '%s\n' "$1" | LC_ALL=C sed -n 's/.*\(curl: ([0-9]*)\)/\1/p' | sed -n 1p)
+  [ -n "$store_error_line" ] || store_error_line=${1%%"
+"*}
+  store_trailing_whitespace=${store_error_line##*[![:space:]]}
+  printf '%s' "${store_error_line%"$store_trailing_whitespace"}"
 }
 
 store_file_sha256() {

@@ -53,9 +53,10 @@ add_bin_directory_to_path() {
     *":$bin_directory:"*) return 0 ;;
   esac
 
+  quoted_bin_directory=$(jq -nr --arg path "$bin_directory" '$path | @sh') || return 0
   # $PATH expands when the session sources the file.
   # shellcheck disable=SC2016
-  printf 'export PATH="%s:$PATH"\n' "$bin_directory" >>"$CLAUDE_ENV_FILE"
+  printf 'export PATH=%s:"$PATH"\n' "$quoted_bin_directory" >>"$CLAUDE_ENV_FILE"
 }
 
 # Links the package's skill and executables. A real directory or file

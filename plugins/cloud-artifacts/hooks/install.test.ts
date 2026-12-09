@@ -406,19 +406,22 @@ describe("install.sh", () => {
     );
   });
 
-  test("puts the bin directory on the session's PATH", async () => {
+  test("puts the bin directory on the session's PATH as a literal path", async () => {
     await publishSkill("tool", "1.0.0");
-    const home = await temporaryDirectory();
+    const home = join(await temporaryDirectory(), 'home of $USER "ada"');
+    await mkdir(home);
     const environmentFile = join(home, "session.env");
 
     await runHookIn(home, {
       CLOUD_ARTIFACTS_PACKAGES: "tool",
       CLAUDE_ENV_FILE: environmentFile,
     });
-
-    expect(readFileSync(environmentFile, "utf8")).toBe(
-      `export PATH="${join(home, ".local/bin")}:$PATH"\n`,
+    const sourced = Bun.spawnSync(
+      ["sh", "-c", '. "$1" && printf %s "$PATH"', "sh", environmentFile],
+      { env: { PATH: "/usr/bin:/bin", USER: "someone-else" } },
     );
+
+    expect(sourced.stdout.toString()).toBe(`${home}/.local/bin:/usr/bin:/bin`);
   });
   test("skips packages once the time budget runs out", async () => {
     await publishSkill("tool", "1.0.0");

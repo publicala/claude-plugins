@@ -272,6 +272,17 @@ const fullFiles: Files = {
   "CLAUDE.md": "Answer Acme Books questions in Spanish.\n",
 };
 
+// A command of the plugin tools that the plugin tools/commands/team also holds.
+const teamCommand = "tools/commands/team/commands/run.md";
+
+// A skill whose SKILL.md the hook copies to fill in its directory.
+function expandedSkill(name: string): Files {
+  return {
+    [`repos/tools/.claude/skills/${name}/SKILL.md`]:
+      "---\nname: alpha\n---\nRead ${CLAUDE_SKILL_DIR}/notes.md.\n",
+  };
+}
+
 async function homeFor(email: string | null): Promise<string> {
   const home = await temporaryDirectory();
 
@@ -347,6 +358,14 @@ function sessionStartCommand(script: string): string {
   }
 
   return command;
+}
+
+// Sources the file the way a session does, with a USER the file must not read.
+function pathAfterSourcing(environmentFile: string): string {
+  return Bun.spawnSync(
+    ["sh", "-c", '. "$1" && printf %s "$PATH"', "sh", environmentFile],
+    { env: { PATH: "/usr/bin:/bin", USER: "someone-else" } },
+  ).stdout.toString();
 }
 
 function run(command: string, environment: Record<string, string> = {}) {
@@ -634,6 +653,172 @@ describe("layer.sh", () => {
     });
   });
 
+  test("records the run when CLAUDE.md is too large for a command argument", async () => {
+    // Past Linux's 128 KiB limit for one argument and macOS's 1 MiB for all of them.
+    const instructions = "Answer Acme Books questions in Spanish.\n".repeat(
+      60_000,
+    );
+    await publishLayer("1.0.0", fullManifest, {
+      ...fullFiles,
+      "CLAUDE.md": instructions,
+    });
+
+    const session = await runHook();
+
+    expect(session.context).toEndWith(instructions);
+    expect(session.applied()).toMatchObject({
+      status: "applied",
+      version: "1.0.0",
+    });
+    expect(session.applied()["claude_md_characters"]).toBeGreaterThan(
+      instructions.length,
+    );
+  });
+
+  test("names a skill folder written with a trailing slash by its last component", async () => {
+    await publishLayer(
+      "1.0.0",
+      {
+        skills: [
+          "repos/tools/.claude/skills/alpha/",
+          "repos/tools/.claude/skills/beta/.",
+        ],
+      },
+      fullFiles,
+    );
+
+    const first = await runHook();
+    const second = await runHookIn(first.home);
+
+    for (const session of [first, second]) {
+      expect(session.applied()).toMatchObject({
+        skills: ["alpha", "beta"],
+        skipped: [],
+      });
+    }
+    for (const skill of ["alpha", "beta"]) {
+      expect(
+        lstatSync(join(second.home, ".claude/skills", skill)).isSymbolicLink(),
+      ).toBe(true);
+    }
+  });
+
+  test("keeps an earlier entry when the new version cannot link it", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const first = await runHook();
+    const skills = join(first.home, ".claude/skills");
+    const earlierAlpha = readlinkSync(join(skills, "alpha"));
+    const earlierNote = readlinkSync(
+      join(first.home, ".claude/commands/note.md"),
+    );
+    await publishLayer("2.0.0", fullManifest, fullFiles);
+    // A file where the expanded copies go makes every expansion fail.
+    await writeFile(
+      join(first.home, ".local/share/cloud-layers/.expanded", PACKAGE, "2.0.0"),
+      "",
+    );
+
+    const upgrade = await runHookIn(first.home);
+
+    expect(readlinkSync(join(skills, "alpha"))).toBe(earlierAlpha);
+    expect(readlinkSync(join(first.home, ".claude/commands/note.md"))).toBe(
+      earlierNote,
+    );
+    expect(readlinkSync(join(skills, "beta"))).toBe(
+      join(upgrade.installed("2.0.0"), "repos/tools/.claude/skills/beta"),
+    );
+    expect(upgrade.applied()).toMatchObject({
+      status: "applied",
+      version: "2.0.0",
+      skills: ["beta"],
+      commands: [],
+      skipped: [
+        "unable to link the skill alpha, so its earlier version stays",
+        "unable to link the skill jot, so its earlier version stays",
+        "unable to link the command note.md, so its earlier version stays",
+      ],
+    });
+  });
+
+  test("removes a dropped command that links the same file as a kept one", async () => {
+    await publishLayer(
+      "1.0.0",
+      { plugins: [{ path: "tools" }, { path: "tools/commands/team" }] },
+      { [teamCommand]: "Run the team task.\n" },
+    );
+    const first = await runHook();
+    const commands = join(first.home, ".claude/commands");
+    const earlier = readlinkSync(join(commands, "team/commands/run.md"));
+    expect(readlinkSync(join(commands, "run.md"))).toBe(earlier);
+    await publishLayer(
+      "2.0.0",
+      { plugins: [{ path: "tools" }] },
+      { [teamCommand]: "Read ${CLAUDE_PLUGIN_ROOT}/notes.md.\n" },
+    );
+    const expanded = join(first.home, ".local/share/cloud-layers/.expanded");
+    await mkdir(join(expanded, PACKAGE), { recursive: true });
+    await writeFile(join(expanded, PACKAGE, "2.0.0"), "");
+
+    await runHookIn(first.home);
+
+    expect({
+      kept: readlinkSync(join(commands, "team/commands/run.md")),
+      dropped: existsSync(join(commands, "run.md")),
+    }).toEqual({ kept: earlier, dropped: false });
+  });
+
+  test("keeps an earlier entry renamed only in case when the new version cannot link it", async () => {
+    const manifest = { skills: ["repos/tools/.claude/skills"] };
+    await publishLayer("1.0.0", manifest, expandedSkill("Alpha"));
+    const first = await runHook();
+    const skills = join(first.home, ".claude/skills");
+    const earlier = readlinkSync(join(skills, "Alpha"));
+    const caseInsensitive = existsSync(join(skills, "ALPHA"));
+    await publishLayer("2.0.0", manifest, expandedSkill("alpha"));
+    await writeFile(
+      join(first.home, ".local/share/cloud-layers/.expanded", PACKAGE, "2.0.0"),
+      "",
+    );
+
+    const upgrade = await runHookIn(first.home);
+
+    expect({
+      earlierLink: existsSync(join(skills, "Alpha"))
+        ? readlinkSync(join(skills, "Alpha"))
+        : null,
+      skipped: upgrade.applied()["skipped"],
+    }).toEqual(
+      caseInsensitive
+        ? {
+            earlierLink: earlier,
+            skipped: [
+              "unable to link the skill alpha, so its earlier version stays",
+            ],
+          }
+        : { earlierLink: null, skipped: ["unable to link the skill alpha"] },
+    );
+  });
+
+  test("reports a link it cannot write without claiming an earlier version", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await mkdir(join(home, ".claude"));
+    await writeFile(join(home, ".claude/skills"), "");
+
+    const session = await runHookIn(home);
+
+    expect(session.applied()).toMatchObject({
+      status: "applied",
+      skills: [],
+      commands: ["note.md"],
+      skipped: [
+        "unable to link the skill alpha",
+        "unable to link the skill beta",
+        "unable to link the skill jot",
+      ],
+    });
+  });
+
   test("an upgrade removes what the new version dropped", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
@@ -850,6 +1035,62 @@ describe("layer.sh", () => {
     });
   });
 
+  test.each([
+    {
+      failure: "curl explains an error over several lines",
+      output: [
+        "printf 'curl: (60) SSL certificate problem: unable to get local issuer certificate\\nMore details here: https://curl.se/docs/sslcerts.html\\n\\ncurl failed to verify the legitimacy of the server.\\n' >&2",
+      ],
+      diagnostic:
+        "curl: (60) SSL certificate problem: unable to get local issuer certificate",
+    },
+    {
+      failure: "the response stops after part of its body",
+      output: [
+        'printf \'{\\n  "package": "env-layer-ada",\\n\'',
+        "printf 'curl: (18) transfer closed with outstanding read data remaining\\n' >&2",
+      ],
+      diagnostic:
+        "curl: (18) transfer closed with outstanding read data remaining",
+    },
+    {
+      failure: "the response stops inside a multibyte character",
+      output: [
+        'printf \'{\\n  "name": "Se\\303\'',
+        "printf 'curl: (18) transfer closed with outstanding read data remaining\\n' >&2",
+      ],
+      diagnostic:
+        "curl: (18) transfer closed with outstanding read data remaining",
+    },
+  ])(
+    "keeps the fallback report on one line when $failure",
+    async ({ output, diagnostic }) => {
+      await publishLayer("1.0.0", fullManifest, fullFiles);
+      const first = await runHook();
+      const tools = await temporaryDirectory();
+      await writeFile(
+        join(tools, "curl"),
+        ["#!/bin/sh", ...output, "printf '\\n000'", "exit 60", ""].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const offline = await runHookIn(first.home, {
+        PATH: `${tools}:${process.env["PATH"] ?? ""}`,
+        LC_ALL: "en_US.UTF-8",
+      });
+      const [report] = offline.context.split("\n");
+
+      expect(report).toBe(
+        `cloud-layers: env-layer-ada: unable to read the latest release from the store: ${diagnostic}, so the hook applied the installed version 1.0.0`,
+      );
+      expect(offline.applied()).toMatchObject({
+        status: "applied",
+        version: "1.0.0",
+        report: [report],
+      });
+    },
+  );
+
   test("uses the cached layer when the release archive returns 404", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
@@ -990,6 +1231,21 @@ describe("layer.sh", () => {
     expect(lstatSync(join(config, "commands/note.md")).isSymbolicLink()).toBe(
       true,
     );
+    expect(existsSync(join(home, ".claude"))).toBe(false);
+  });
+
+  test("reads the account only from the profile CLAUDE_CONFIG_DIR selects", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const config = await temporaryDirectory();
+
+    const session = await runHookIn(home, { CLAUDE_CONFIG_DIR: config });
+
+    expect(session.context).toBe(
+      "cloud-layers: the Claude account's email is not in .claude.json, so no layer was applied\n",
+    );
+    expect(requests).toEqual([]);
+    expect(existsSync(join(config, "skills"))).toBe(false);
     expect(existsSync(join(home, ".claude"))).toBe(false);
   });
 
@@ -1291,16 +1547,18 @@ describe("layer.sh", () => {
     );
   });
 
-  test("puts the bin directory on the session's PATH", async () => {
+  test("puts the bin directory on the session's PATH as a literal path", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
-    const home = await homeFor("ada@acme-books.example");
+    const home = join(await temporaryDirectory(), 'home of $USER "ada"');
+    await mkdir(home);
+    await writeAccount(home, `ada@${DOMAIN}`);
     const environmentFile = join(home, "session.env");
     await writeFile(environmentFile, "");
 
     await runHookIn(home, { CLAUDE_ENV_FILE: environmentFile });
 
-    expect(readFileSync(environmentFile, "utf8")).toBe(
-      `export PATH="${home}/.local/bin:$PATH"\n`,
+    expect(pathAfterSourcing(environmentFile)).toBe(
+      `${home}/.local/bin:/usr/bin:/bin`,
     );
   });
 });
