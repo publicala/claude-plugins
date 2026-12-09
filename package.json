@@ -6,8 +6,8 @@
   "scripts": {
     "postinstall": "bun install --cwd plugins/blueprint --frozen-lockfile",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run validate:json && bun run validate:plugins && bun run lint:md && bun run check:prose && bun run check:restricted-names && bun run test",
-    "format": "oxfmt",
-    "format:check": "oxfmt --check",
+    "format": "oxfmt && bun scripts/format-shell.ts",
+    "format:check": "oxfmt --check && bun scripts/format-shell.ts --check",
     "lint": "oxlint --type-aware --deny-warnings .",
     "lint:fix": "oxlint --type-aware --deny-warnings --fix .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.browser.json",
@@ -26,6 +26,7 @@
     "@tsconfig/bun": "1.0.12",
     "@tsconfig/strictest": "2.0.9",
     "@types/bun": "1.4.4",
+    "@wasm-fmt/shfmt": "0.2.7",
     "happy-dom": "^21.0.4",
     "jsonc-parser": "3.3.1",
     "lefthook": "2.2.2",
