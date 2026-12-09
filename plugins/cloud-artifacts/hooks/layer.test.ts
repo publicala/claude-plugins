@@ -1823,6 +1823,30 @@ describe("layer.sh plugins", () => {
     },
   );
 
+  // A layout like the cloud image's: ~/.local/bin first on PATH and empty,
+  // and claude in another folder as a link to the install.
+  test("installs with a claude on PATH that links into another folder, past an empty ~/.local/bin", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const install = join(home, "opt/claude-code/bin");
+    const node = join(home, "opt/node/bin");
+    await writeFakeClaude(install);
+    await mkdir(node, { recursive: true });
+    await symlink(join(install, "claude"), join(node, "claude"));
+    await mkdir(join(home, ".local/bin"), { recursive: true });
+
+    const session = await runHookIn(home, {
+      CLAUDE_CODE_REMOTE: "true",
+      PATH: [join(home, ".local/bin"), node, pathWithoutClaude()].join(
+        delimiter,
+      ),
+      FAKE_CLAUDE_CALLS: join(home, "claude-calls"),
+    });
+
+    expect(claudeCalls(home)).toEqual(installCalls(session.installed("1.0.0")));
+    expect(session.context).toContain("Plugins: 2\n");
+  });
+
   test("installs with the native installer's claude, which ~/.local/bin links to", async () => {
     await publishLayer("1.0.0", pluginManifest, pluginFiles);
     const home = await homeFor(`ada@${DOMAIN}`);
