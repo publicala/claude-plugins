@@ -49,6 +49,7 @@ printf '%s\n' "$workspace/.git/eval-gh-calls.log" >"$state/gh/log-path"
 # the fixture's bin first for zsh and bash alike. .zprofile repeats .zshenv
 # because a login zsh runs macOS's path_helper in between.
 for rc in .zshenv .zprofile .bashrc .bash_profile .profile; do
+  # shellcheck disable=SC2016 # $PATH expands when the shell reads the file.
   printf 'export PATH="%s/bin:$PATH"\n' "$state" >>"$HOME/$rc"
 done
 
