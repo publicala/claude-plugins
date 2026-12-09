@@ -1815,7 +1815,7 @@ describe("guard build refuses data that would mislead", () => {
         changeIn(data.changes, TOTAL).title =
           "Move the checksum of the version a PR added";
       },
-      `Candidate '${TOTAL}' has a title that opens with "Move". A session writes new code where it lands, so name the edit the fix makes`,
+      `Candidate '${TOTAL}' has a title that opens with "Move". A session writes new code where it lands, so name what it does there`,
     ],
     [
       "a candidate title that opens with a moving code span",

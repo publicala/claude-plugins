@@ -781,15 +781,15 @@ function ensureTitle(
 
 /**
  * A guard title is the rule every later pull request follows, and the
- * user reads it before the code under it, so its verb names the edit
- * the fix makes and its subject is any pull request.
+ * user reads it before the code under it, so its verb names what a
+ * session does in the code it writes and its subject is any pull request.
  */
 function ensureGuardTitle(owner: string, title: string): void {
   ensureTitle(owner, title, { max: MAX_GUARD_TITLE_LENGTH });
 
   ensure(
     firstShownWord(title) !== GUARD_TITLE_REFUSED_OPENER,
-    `${owner} has a title that opens with "${GUARD_TITLE_REFUSED_OPENER}". A session writes new code where it lands, so name the edit the fix makes, such as "Write", "Read", "Replace" or "Keep".`,
+    `${owner} has a title that opens with "${GUARD_TITLE_REFUSED_OPENER}". A session writes new code where it lands, so name what it does there, such as "Write", "Read", "Replace" or "Keep": "Validate each order in \`validate()\`".`,
   );
 
   const particular = PARTICULAR_CHANGE.exec(title.replaceAll("`", ""))?.[0];
