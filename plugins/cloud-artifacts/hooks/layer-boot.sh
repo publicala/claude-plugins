@@ -92,6 +92,7 @@ run_directory="$state_directory/boots/$package/$version"
 mkdir -p "$run_directory" && (set -C && : >"$run_directory/claim") 2>/dev/null || exit 0
 boot_file="$run_directory/boot.json"
 log_file="$run_directory/boot.log"
+runner_file="$run_directory/timeout.log"
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 record_boot() {
@@ -126,10 +127,14 @@ case ":$PATH:" in
   *) boot_path="$bin_directory:$PATH" ;;
 esac
 
+# The script writes to its own log, so runner_file holds only what timeout
+# writes with --verbose.
 boot_started=$(date +%s)
+# shellcheck disable=SC2016 # The inner bash expands its own arguments.
 (cd "$working_directory" && PATH="$boot_path" LAYER_DIR="$directory" LAYER_VERSION="$version" \
-  exec "$timeout_command" --kill-after=10 "$limit_seconds" "$bash_command" "$script") \
-  </dev/null >"$log_file" 2>&1
+  exec "$timeout_command" --verbose --kill-after=10 "$limit_seconds" \
+  "$bash_command" -c 'exec "$0" "$1" >"$2" 2>&1' "$bash_command" "$script" "$log_file") \
+  </dev/null >"$runner_file" 2>&1
 exit_code=$?
 seconds=$(($(date +%s) - boot_started))
 finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -139,17 +144,13 @@ if [ "$exit_code" -eq 0 ]; then
   exit 0
 fi
 
-# timeout exits 124 when the limit runs out, or 137 when --kill-after ends
-# it. A script can exit 124 on its own, so only a run that lasted the whole
-# limit counts as stopped.
-case "$exit_code" in
-  124 | 137)
-    if [ "$seconds" -ge "$limit_seconds" ]; then
-      record_boot timed-out "$exit_code" "$finished_at"
-      notify "ran past its $limit_seconds-second limit and was stopped"
-    fi
-    ;;
-esac
+# A script can exit 124 on its own. GNU, uutils and macOS timeout all write
+# "sending signal" only when the limit runs out, and macOS timeout writes
+# other lines on every run.
+if grep -q 'sending signal' "$runner_file" 2>/dev/null; then
+  record_boot timed-out "$exit_code" "$finished_at"
+  notify "ran past its $limit_seconds-second limit and was stopped"
+fi
 
 record_boot failed "$exit_code" "$finished_at"
 notify "failed with exit code $exit_code after $seconds seconds"

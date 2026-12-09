@@ -371,19 +371,25 @@ describe.skipIf(!hasTimeout())("layer-boot.sh", () => {
     });
   });
 
-  test("reports a script that exits 124 within its limit as failed", async () => {
-    const layer = await layerHome();
-    await installRelease(layer, "1.0.0", "sleep 0.6\nexit 124\n");
-    await recordApplied(layer, "1.0.0");
+  test.each([
+    ["0.6", "2"],
+    ["0.9", "1"],
+  ])(
+    "reports a script that sleeps %s seconds and exits 124 within a %s-second limit as failed",
+    async (sleep, limit) => {
+      const layer = await layerHome();
+      await installRelease(layer, "1.0.0", `sleep ${sleep}\nexit 124\n`);
+      await recordApplied(layer, "1.0.0");
 
-    const boot = await runBoot(layer, { CLOUD_LAYERS_BOOT_SECONDS: "2" });
+      const boot = await runBoot(layer, { CLOUD_LAYERS_BOOT_SECONDS: limit });
 
-    expect(boot.stderr).toContain("failed with exit code 124");
-    expect(bootRecord(layer, "1.0.0")).toMatchObject({
-      status: "failed",
-      exit_code: 124,
-    });
-  });
+      expect(boot.stderr).toContain("failed with exit code 124");
+      expect(bootRecord(layer, "1.0.0")).toMatchObject({
+        status: "failed",
+        exit_code: 124,
+      });
+    },
+  );
 
   test("stops a boot script that runs past its limit", async () => {
     const layer = await layerHome();
