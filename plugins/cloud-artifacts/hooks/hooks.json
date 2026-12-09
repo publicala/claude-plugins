@@ -1,13 +1,13 @@
 {
-  "description": "Installs the packages listed in CLOUD_ARTIFACTS_PACKAGES from CLOUD_ARTIFACTS_URL at session start.",
+  "description": "Installs the packages listed in CLOUD_ARTIFACTS_PACKAGES from CLOUD_ARTIFACTS_URL at session start, and applies the session owner's layer when CLOUD_LAYERS is 1.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/install.sh\"",
-            "timeout": 120
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\"",
+            "timeout": 180
           }
         ]
       }

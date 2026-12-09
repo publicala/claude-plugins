@@ -1,6 +1,6 @@
 # cloud-artifacts
 
-A Claude Code cloud session can't download a private repository's releases: the GitHub proxy only serves the repositories attached to the session. This plugin installs private skills and CLIs at session start from an artifact store you host, and the cloud environment's network secret carries the store's token, so the token never enters the session.
+A Claude Code cloud session can't download a private repository's releases: the GitHub proxy only serves the repositories attached to the session. This plugin installs private skills and CLIs at session start from an artifact store you host, and the cloud environment's network secret carries the store's token, so the token never enters the session. It can also apply each person's own layer on top of a shared environment.
 
 ## What it does
 
@@ -11,7 +11,7 @@ The SessionStart hook reads the latest release of each package in `CLOUD_ARTIFAC
 
 An upgrade removes the links the previous version created, so an executable a release drops stops resolving. When `~/.local/bin` isn't on `PATH`, the hook adds it for the session's commands.
 
-The hook reports one line per package as session context, asks Claude Code to scan for skills again so a skill it linked works from the first prompt, and exits 0 even when the store is down. The installs share a 100-second budget, inside the hook's 120-second timeout, and a package that doesn't fit is reported as skipped. A real directory or file already at a link's path stays untouched.
+The hook reports one line per package as session context, asks Claude Code to scan for skills again so a skill it linked works from the first prompt, and exits 0 even when the store is down. The shared installs use a 100-second budget. The SessionStart hook has a 180-second timeout for shared packages and personal layers together. The hook reports skipped packages when the install runs out of time. The installer skips link paths that someone else has filled with a regular file or directory.
 
 ## Set up a cloud environment
 
@@ -61,6 +61,57 @@ A manifest lists one archive per platform (`linux-x86_64`, `linux-arm64`, `macos
 
 Each archive holds one top-level directory named after the package. Package names use lowercase letters, digits and hyphens.
 
+## Personal layers
+
+A shared cloud environment gives every member the same setup. A layer adds one person's own: their skills, commands, executables and instructions, in their sessions only.
+
+Set `CLOUD_LAYERS=1` and `CLOUD_LAYERS_DOMAIN=acme-books.example` on the environment. After installing shared packages, the SessionStart hook reads the Claude account's email and uses its local part to look up `env-layer-{id}`. For `ada@acme-books.example`, that's `env-layer-ada`.
+
+The hook requires an exact email domain match and a local part made of lowercase letters, digits and hyphens. When the domain is missing or the account belongs to a different domain, the hook clears any previous layer entries and records why it skipped the layer.
+
+The package holds a `manifest.json` at its top. All paths must resolve inside the package.
+
+```json
+{
+  "package": "env-layer-ada",
+  "version": "1.3.0",
+  "skills": ["repos/catalog-tools/.claude/skills"],
+  "plugins": [{ "name": "notes", "path": "plugins/notes" }],
+  "bin": [{ "name": "catalog", "run": "repos/catalog-tools/catalog", "with": "php" }],
+  "claude_md": "CLAUDE.md"
+}
+```
+
+The hook unpacks it under `~/.local/share/cloud-layers/env-layer-{id}/{version}`. It checks every manifest section before applying a release and reports paths that lead outside the package. If the manifest is invalid, the hook reports the error and keeps any entries it already installed for the current account.
+
+The layer puts skills and commands under `CLAUDE_CONFIG_DIR`. The default is `~/.claude`.
+
+- **Skills**: links each skill into `skills/`. A folder with a `SKILL.md` is one skill, and any other folder holds one skill per subfolder.
+- **Plugins**: links each plugin's skills into `skills/` and each Markdown file under its `commands/` into the same relative path under the profile's `commands/`. The layer loads skills and commands in the current session. A plugin's hooks, agents and MCP servers need the plugin in the environment's settings.
+- **Executables**: writes a wrapper into `~/.local/bin` that runs the file. If a shared executable has the same name, the hook keeps the shared executable and reports the conflict. `"with": "php"` runs the file with `$CLOUD_LAYERS_PHP`, or `php` when that's unset.
+- **Instructions**: hands `CLAUDE.md` to Claude as session context.
+
+The hook uses the optional `boot` field only to check the script's path.
+
+Claude Code reads `${CLAUDE_SKILL_DIR}` in a linked skill as the link's path, and leaves `${CLAUDE_PLUGIN_ROOT}` as it is outside a plugin. The hook makes a copy of each `SKILL.md` or command that uses these variables and fills in the package paths for that entry. Plugins that share a source file each get a copy with their own paths.
+
+When the account changes, the hook removes all previous layer entries before it contacts the store. A new version for the same account removes entries it drops. The hook leaves files from other sources in place and reports conflicts.
+
+If you turn layers off or remove the store URL after the hook records a layer run, the hook removes its entries and records why.
+
+A 404 from the package's `latest` lookup means the account has no published layer. The hook reports this in the session, removes the layer's entries, and blocks fallback until a successful lookup finds a release. For other store failures, including a missing release archive, it uses the newest eligible cached release with a valid manifest and reports the failure and the fallback on one line.
+
+The hook records layer runs and cleanup in `~/.local/state/cloud-layers/applied.json`. This file stays on the machine and lists the account, version, links, and reasons for any skipped entries.
+
+| Variable | Effect |
+| --- | --- |
+| `CLOUD_LAYERS` | `1` turns the layer hook on |
+| `CLOUD_LAYERS_DOMAIN` | Required when layers are on. Sets the one email domain eligible for layers |
+| `CLOUD_LAYERS_PHP` | The PHP a `"with": "php"` command runs |
+| `CLOUD_LAYERS_BUDGET_SECONDS` | The layer download's time budget, 45 seconds by default |
+
+Layers assume one account per home directory.
+
 ## Requirements
 
-`curl`, `jq`, `tar` and `sha256sum` (or `shasum`) on `PATH`. A cloud session has all four.
+`curl`, `jq`, `tar` and `sha256sum` (or `shasum`) on `PATH`. Personal layers also use `realpath`.
