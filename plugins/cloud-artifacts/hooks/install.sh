@@ -19,7 +19,7 @@ prefer_shared_executables=${1:-}
 store_token="${CLOUD_ARTIFACTS_TOKEN:-network-secret}"
 store_url="${CLOUD_ARTIFACTS_URL%/}"
 install_root="${CLOUD_ARTIFACTS_HOME:-$HOME/.local/share/cloud-artifacts}"
-skills_directory="$HOME/.claude/skills"
+skills_directory="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
 # Stays under the hook's 120 s timeout, which discards all output when it fires.
 store_deadline=$(($(date +%s) + ${CLOUD_ARTIFACTS_BUDGET_SECONDS:-100}))
 bin_directory="$HOME/.local/bin"

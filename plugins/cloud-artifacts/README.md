@@ -6,7 +6,7 @@ A Claude Code cloud session can't download a private repository's releases: the 
 
 The SessionStart hook reads the latest release of each package in `CLOUD_ARTIFACTS_PACKAGES`, downloads the archive for the session's platform, checks its SHA-256 against the manifest and unpacks it under `~/.local/share/cloud-artifacts/{package}/{version}`. A version already there skips the download. Then it links:
 
-- **Skill**: the package directory into `~/.claude/skills/{package}`, when it has a `SKILL.md`
+- **Skill**: the package directory into `skills/{package}` under `CLAUDE_CONFIG_DIR` (default `~/.claude`), when it has a `SKILL.md`
 - **Executables**: each file of its `bin/` into `~/.local/bin`
 
 An upgrade removes the links the previous version created, so an executable a release drops stops resolving. When `~/.local/bin` isn't on `PATH`, the hook adds it for the session's commands.
