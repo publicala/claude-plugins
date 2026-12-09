@@ -23,7 +23,9 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  rename,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1821,24 +1823,55 @@ describe("layer.sh plugins", () => {
     },
   );
 
-  test("links the plugins when the only claude CLI is in ~/.local/bin", async () => {
+  test("installs with the native installer's claude, which ~/.local/bin links to", async () => {
     await publishLayer("1.0.0", pluginManifest, pluginFiles);
     const home = await homeFor(`ada@${DOMAIN}`);
-    const localBin = join(home, ".local/bin");
-    await writeFakeClaude(localBin);
+    const versions = join(home, ".local/share/claude/versions");
+    await writeFakeClaude(versions);
+    await rename(join(versions, "claude"), join(versions, "2.1.341"));
+    await mkdir(join(home, ".local/bin"), { recursive: true });
+    await symlink(join(versions, "2.1.341"), join(home, ".local/bin/claude"));
 
     const session = await runHookIn(home, {
       CLAUDE_CODE_REMOTE: "true",
-      PATH: `${localBin}${delimiter}${pathWithoutClaude()}`,
+      PATH: `${join(home, ".local/bin")}${delimiter}${pathWithoutClaude()}`,
       FAKE_CLAUDE_CALLS: join(home, "claude-calls"),
     });
 
-    expect(claudeCalls(home)).toEqual([]);
-    expect(linked(home, "skills/jot")).toBe(true);
-    expect(session.context).toContain(
-      "cloud-layers: the claude CLI is not on PATH outside ~/.local/bin, so the layer linked the skills and commands of its plugins",
-    );
+    expect(claudeCalls(home)).toEqual(installCalls(session.installed("1.0.0")));
+    expect(linked(home, "skills/jot")).toBe(false);
   });
+
+  test.each([
+    ["a file", "file"],
+    ["a link outside the native installer's versions", "link"],
+  ])(
+    "links the plugins when ~/.local/bin/claude is %s",
+    async (_case, kind) => {
+      await publishLayer("1.0.0", pluginManifest, pluginFiles);
+      const home = await homeFor(`ada@${DOMAIN}`);
+      const localBin = join(home, ".local/bin");
+      if (kind === "file") {
+        await writeFakeClaude(localBin);
+      } else {
+        await writeFakeClaude(join(home, "elsewhere"));
+        await mkdir(localBin, { recursive: true });
+        await symlink(join(home, "elsewhere/claude"), join(localBin, "claude"));
+      }
+
+      const session = await runHookIn(home, {
+        CLAUDE_CODE_REMOTE: "true",
+        PATH: `${localBin}${delimiter}${pathWithoutClaude()}`,
+        FAKE_CLAUDE_CALLS: join(home, "claude-calls"),
+      });
+
+      expect(claudeCalls(home)).toEqual([]);
+      expect(linked(home, "skills/jot")).toBe(true);
+      expect(session.context).toContain(
+        "cloud-layers: the claude CLI is neither on PATH outside ~/.local/bin nor the native installer's ~/.local/bin/claude, so the layer linked the skills and commands of its plugins",
+      );
+    },
+  );
 
   test("removes the links of an earlier fallback once the plugins install", async () => {
     await publishLayer("1.0.0", pluginManifest, pluginFiles);

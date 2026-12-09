@@ -38,7 +38,7 @@ bin_directory="$HOME/.local/bin"
 marketplace_name=cloud-layer
 # Claude Code loads a plugin installed during a session from this version on.
 plugin_install_minimum=2.1.339
-claude_missing="the claude CLI is not on PATH outside ~/.local/bin"
+claude_missing="the claude CLI is neither on PATH outside ~/.local/bin nor the native installer's ~/.local/bin/claude"
 command_log="$state_directory/claude-plugin.log"
 # session-start.sh sets an earlier deadline.
 command_deadline=$(deadline_within 170)
@@ -345,9 +345,23 @@ start_command_log() {
   { mkdir -p "$state_directory" && : >"$command_log"; } 2>/dev/null || command_log=/dev/null
 }
 
+# The native installer links ~/.local/bin/claude to a file under
+# ~/.local/share/claude/versions. A layer's executables are files, so this
+# link is the one entry of ~/.local/bin the hook runs.
+native_claude() {
+  [ -L "$HOME/.local/bin/claude" ] || return 1
+  native_target=$(realpath "$HOME/.local/bin/claude" 2>/dev/null) || return 1
+  native_versions=$(realpath "$HOME/.local/share/claude/versions" 2>/dev/null) || return 1
+
+  case "$native_target" in
+    "$native_versions"/*) [ -f "$native_target" ] && [ -x "$native_target" ] && printf '%s\n' "$native_target" ;;
+    *) return 1 ;;
+  esac
+}
+
 find_claude() {
   [ -z "$claude_command" ] || return 0
-  claude_command=$(resolve_command claude)
+  claude_command=$(resolve_command claude) || claude_command=$(native_claude)
 }
 
 claude_version() {
