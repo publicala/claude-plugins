@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { rm, symlink } from "node:fs/promises";
+import { chmod, mkdir, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 
+import { cwdGitEnvironment } from "./repo-files";
 import { isShellScript, shellScripts } from "./shell-scripts";
 import { tempRepo } from "./temp-repo";
 
@@ -59,4 +60,35 @@ describe("shellScripts", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test("leaves out a nested repository, which git lists as a directory", async () => {
+    const root = await tempRepo({ "hooks/run.sh": "echo run\n" });
+
+    try {
+      await mkdir(join(root, "vendor/tool"), { recursive: true });
+      Bun.spawnSync(["git", "init", "--quiet"], {
+        cwd: join(root, "vendor/tool"),
+        env: cwdGitEnvironment(),
+      });
+
+      expect(shellScripts(root)).toEqual(["hooks/run.sh"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    "fails on a file it can't read",
+    async () => {
+      const root = await tempRepo({ "hooks/run.sh": "echo run\n" });
+
+      try {
+        await chmod(join(root, "hooks/run.sh"), 0o000);
+
+        expect(() => shellScripts(root)).toThrow("permission denied");
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

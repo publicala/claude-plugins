@@ -1,4 +1,10 @@
-import { lstatSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 
 import { repoFiles } from "./repo-files";
@@ -22,18 +28,39 @@ export function isShellScript(path: string, text: string): boolean {
   );
 }
 
+// The text of a regular file, read through the descriptor its type was
+// checked on, or undefined for anything else. A symlink is refused at
+// open, and its target is listed at its own path.
+function regularFileText(file: string): string | undefined {
+  let descriptor: number;
+
+  try {
+    descriptor = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ELOOP") {
+      return undefined;
+    }
+
+    throw error;
+  }
+
+  try {
+    return fstatSync(descriptor).isFile()
+      ? readFileSync(descriptor, "utf8")
+      : undefined;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 /**
  * The shell scripts a commit could carry under the pathspecs, as
- * repo-relative paths. A symlink is left out, since its target is checked
- * at its own path.
+ * repo-relative paths, symlinks left out.
  */
 export function shellScripts(root: string, ...pathspecs: string[]): string[] {
   return repoFiles(root, ...pathspecs).filter((path) => {
-    const file = join(root, path);
+    const text = regularFileText(join(root, path));
 
-    return (
-      lstatSync(file).isFile() &&
-      isShellScript(path, readFileSync(file, "utf8"))
-    );
+    return text !== undefined && isShellScript(path, text);
   });
 }
