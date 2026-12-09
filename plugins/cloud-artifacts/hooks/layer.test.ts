@@ -664,6 +664,34 @@ describe("layer.sh", () => {
     );
   });
 
+  test("names a skill folder written with a trailing slash by its last component", async () => {
+    await publishLayer(
+      "1.0.0",
+      {
+        skills: [
+          "repos/tools/.claude/skills/alpha/",
+          "repos/tools/.claude/skills/beta/.",
+        ],
+      },
+      fullFiles,
+    );
+
+    const first = await runHook();
+    const second = await runHookIn(first.home);
+
+    for (const session of [first, second]) {
+      expect(session.applied()).toMatchObject({
+        skills: ["alpha", "beta"],
+        skipped: [],
+      });
+    }
+    for (const skill of ["alpha", "beta"]) {
+      expect(
+        lstatSync(join(second.home, ".claude/skills", skill)).isSymbolicLink(),
+      ).toBe(true);
+    }
+  });
+
   test("an upgrade removes what the new version dropped", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();

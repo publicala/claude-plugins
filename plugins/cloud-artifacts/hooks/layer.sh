@@ -367,8 +367,9 @@ read_manifest() {
     elif (optional("boot"; line) | not)               then error("invalid boot")
     else . end
   ' "$destination/manifest.json" >"$manifest" 2>"$work/manifest-error" &&
-    jq -r '.skills[]?' "$manifest" >"$work/manifest-skills" &&
-    jq -r '.plugins[]?.path' "$manifest" >"$work/manifest-plugins" &&
+    # A trailing / or /. would leave the folder without a name.
+    jq -r '.skills[]? | sub("(/\\.?)+$"; "")' "$manifest" >"$work/manifest-skills" &&
+    jq -r '.plugins[]?.path | sub("(/\\.?)+$"; "")' "$manifest" >"$work/manifest-plugins" &&
     jq -r '.bin[]? | .name, .run, (.with // "")' "$manifest" >"$work/manifest-bin" &&
     claude_md=$(jq -r '.claude_md // empty' "$manifest") &&
     boot=$(jq -r '.boot // empty' "$manifest")
