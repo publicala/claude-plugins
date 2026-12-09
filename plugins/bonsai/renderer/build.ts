@@ -732,6 +732,11 @@ function shownLength(title: string): number {
   return Array.from(title.replaceAll("`", "")).length;
 }
 
+/** The first word as the page shows it, without backticks. */
+function firstShownWord(text: string): string {
+  return text.replaceAll("`", "").trim().split(/\s+/, 1)[0] ?? "";
+}
+
 /**
  * Every card title opens with the action, fits on one line, and, for a
  * change, opens with the word its verb chip names.
@@ -742,8 +747,7 @@ function ensureTitle(
   options: { max?: number; verb?: (typeof VERBS)[number] } = {},
 ): void {
   const max = options.max ?? MAX_TITLE_LENGTH;
-  // Inline code renders without its backticks, so the reader sees this word first.
-  const first = title.replaceAll("`", "").trim().split(/\s+/, 1)[0] ?? "";
+  const first = firstShownWord(title);
   ensure(
     !isOneOf(ARTICLES, first),
     `${owner} has a title that opens with "${first}", which reads as a statement. Open with the action, such as "Delete the stack list" or "Read every order total from \`Order::total()\`".`,
@@ -783,13 +787,12 @@ function ensureTitle(
 function ensureGuardTitle(owner: string, title: string): void {
   ensureTitle(owner, title, { max: MAX_GUARD_TITLE_LENGTH });
 
-  const shown = title.replaceAll("`", "").trim();
   ensure(
-    shown.split(/\s+/, 1)[0] !== GUARD_TITLE_REFUSED_OPENER,
+    firstShownWord(title) !== GUARD_TITLE_REFUSED_OPENER,
     `${owner} has a title that opens with "${GUARD_TITLE_REFUSED_OPENER}". A session writes new code where it lands, so name the edit the fix makes, such as "Write", "Read", "Replace" or "Keep".`,
   );
 
-  const particular = PARTICULAR_CHANGE.exec(shown)?.[0];
+  const particular = PARTICULAR_CHANGE.exec(title.replaceAll("`", ""))?.[0];
   ensure(
     particular === undefined,
     `${owner} has a title that names "${particular ?? ""}", which reads as the pull request under review. The title holds for every pull request, so name any one, such as "a PR" or "each PR".`,
@@ -822,7 +825,7 @@ function ensureTitleOmitsTool(
   title: string,
   tool: string,
 ): void {
-  const firstWord = tool.replaceAll("`", "").trim().split(/\s+/, 1)[0] ?? "";
+  const firstWord = firstShownWord(tool);
   if (firstWord.length < 3) {
     return;
   }
