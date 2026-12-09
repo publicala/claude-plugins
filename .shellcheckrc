@@ -1,0 +1,6 @@
+# A hook sources its helpers through a `# shellcheck source=` directive
+# that names the helper's path from the hook's own directory. Following
+# it outside the files on the command line lets a single-file run, such
+# as an editor's, see what the helper defines.
+source-path=SCRIPTDIR
+external-sources=true
