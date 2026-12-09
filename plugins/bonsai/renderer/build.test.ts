@@ -1722,6 +1722,16 @@ describe("guard build", () => {
     ).toMatchObject({ title: "Write order status through `Order::$status`" });
   });
 
+  test("lets a title name a change in general, and move later in the line", async () => {
+    const title = "Keep one new version per PR, and move none on a change";
+    const data = await guardData();
+    changeIn(data.changes, TOTAL).title = title;
+
+    expect(changeIn((await build(data, EXAMPLE)).changes, TOTAL)).toMatchObject(
+      { title },
+    );
+  });
+
   test("lets an auto-fix print a message", async () => {
     const data = await guardData();
     changeIn(data.changes, NOW).guardrail.message = "Rector rewrote 1 file.";
@@ -1798,6 +1808,46 @@ describe("guard build refuses data that would mislead", () => {
           "Read every order total from `Order::total()`, and never from the lines";
       },
       `Candidate '${TOTAL}' has a title of 68 characters. Name the action in 60 or fewer`,
+    ],
+    [
+      "a candidate title that moves what its fix replaces",
+      (data) => {
+        changeIn(data.changes, TOTAL).title =
+          "Move the checksum of the version a PR added";
+      },
+      `Candidate '${TOTAL}' has a title that opens with "Move". A session writes new code where it lands, so name the edit the fix makes`,
+    ],
+    [
+      "a candidate title that opens with a moving code span",
+      (data) => {
+        changeIn(data.changes, TOTAL).title =
+          "`Move` each order total into `Order::total()`";
+      },
+      `Candidate '${TOTAL}' has a title that opens with "Move".`,
+    ],
+    [
+      "a candidate title that points at the pull request under review",
+      (data) => {
+        changeIn(data.changes, TOTAL).title =
+          "Update the checksum of the version this branch added";
+      },
+      `Candidate '${TOTAL}' has a title that names "this branch", which reads as the pull request under review. The title holds for every pull request, so name any one`,
+    ],
+    [
+      "a not-now title that points at the pull request under review",
+      (data) => {
+        firstNotNow(data).title =
+          "Format money through `Money::format()` in This PR";
+      },
+      `Not-now candidate 'money-by-hand' has a title that names "This PR"`,
+    ],
+    [
+      "a not-now title that moves code",
+      (data) => {
+        firstNotNow(data).title =
+          "Move money formatting into `Money::format()`";
+      },
+      `Not-now candidate 'money-by-hand' has a title that opens with "Move".`,
     ],
     [
       "a candidate without a case",
