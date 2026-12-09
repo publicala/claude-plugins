@@ -70,10 +70,11 @@ if ! timeout_command=$(absolute_command timeout) || ! bash_command=$(absolute_co
   exit 2
 fi
 
-# Creating the version's folder claims the boot, so a second session start
-# never runs the same version again, even after a later version.
+# Creating the claim file claims the boot, so a second session start never
+# runs the same version again, even after a later version. The shell creates
+# it with O_EXCL: some mkdir builds exit 0 for a folder made at the same time.
 run_directory="$state_directory/boots/$package/$version"
-mkdir -p "${run_directory%/*}" && mkdir "$run_directory" 2>/dev/null || exit 0
+mkdir -p "$run_directory" && (set -C && : >"$run_directory/claim") 2>/dev/null || exit 0
 boot_file="$run_directory/boot.json"
 log_file="$run_directory/boot.log"
 runner_file="$run_directory/timeout.log"

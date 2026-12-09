@@ -148,7 +148,7 @@ describe("layer-boot.sh", () => {
     const wait = seconds(/CLOUD_LAYERS_BOOT_WAIT_SECONDS:-}" (\d+)/);
     const limit = seconds(/CLOUD_LAYERS_BOOT_SECONDS:-}" (\d+)/);
     const margin = seconds(/budget=\$\(\(hook_seconds - (\d+) /);
-    const stop = seconds(/--kill-after=(\d+)/);
+    const stop = seconds(/--kill-after=(\d+) "\$limit_seconds"/);
 
     expect(entry("layer-boot.sh")).toMatchObject({
       asyncRewake: true,
@@ -299,6 +299,25 @@ describe("layer-boot.sh", () => {
     const boots = await Promise.all([runBoot(layer), runBoot(layer)]);
 
     expect(boots).toEqual([quiet, quiet]);
+    expect(readFileSync(join(layer.home, "runs"), "utf8")).toBe("run\n");
+  });
+
+  test("runs a version once when mkdir exits 0 for a folder that exists", async () => {
+    const layer = await layerHome();
+    await installRelease(layer, "1.0.0", 'echo run >> "$HOME/runs"\n');
+    await recordApplied(layer, "1.0.0");
+    const bin = join(layer.home, "bin");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "mkdir"),
+      `#!/bin/sh\nexec ${Bun.which("mkdir")} -p "$@"\n`,
+      { mode: 0o755 },
+    );
+    const path = { PATH: `${bin}:${process.env["PATH"] ?? ""}` };
+
+    expect(await runBoot(layer, path)).toEqual(quiet);
+    expect(await runBoot(layer, path)).toEqual(quiet);
+
     expect(readFileSync(join(layer.home, "runs"), "utf8")).toBe("run\n");
   });
 
