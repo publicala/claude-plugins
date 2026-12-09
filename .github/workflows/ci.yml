@@ -107,6 +107,20 @@ jobs:
           chmod +x "$RUNNER_TEMP/ffmpeg/ffmpeg"
           echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n 1
+      # The cloud-artifacts boot tests run their hook under GNU timeout, which
+      # macOS lacks. Only timeout joins PATH, so every other test keeps the
+      # BSD tools.
+      - name: Install GNU timeout
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install coreutils
+          mkdir -p "$RUNNER_TEMP/gnu-timeout"
+          ln -s "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/gnu-timeout/timeout"
+          echo "$RUNNER_TEMP/gnu-timeout" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gnu-timeout/timeout" --version | head -n 1
       - run: bun install --frozen-lockfile
       - run: bun run test
 
