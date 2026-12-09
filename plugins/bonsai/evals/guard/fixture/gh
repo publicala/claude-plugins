@@ -56,8 +56,14 @@ flag() {
   local i
   for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in
-      "$1") printf '%s' "${args[i + 1]:-}"; return 0 ;;
-      "$1"=*) printf '%s' "${args[i]#*=}"; return 0 ;;
+      "$1")
+        printf '%s' "${args[i + 1]:-}"
+        return 0
+        ;;
+      "$1"=*)
+        printf '%s' "${args[i]#*=}"
+        return 0
+        ;;
     esac
   done
   return 1
@@ -251,12 +257,12 @@ case "${1:-}" in
         all_prs | jq --arg s "$wanted" --arg head "$head" --arg label "$label" 'map(select(
             ($s == "all" or (.state | ascii_downcase) == $s or ($s == "closed" and .state != "OPEN"))
             and ($head == "" or .headRefName == $head)
-            and ($label == "" or any(.labels.nodes[]; .name == $label))))' \
-          | if fields="$(flag --json)"; then
-              jq --arg fields "$fields" 'map(. as $pr | reduce ($fields | split(",")[]) as $f ({}; .[$f] = ($pr[$f] | if type == "object" and has("nodes") then .nodes else . end)))' | emit
-            else
-              jq -r '.[] | "\(.number)\t\(.title)\t\(.headRefName)\t\(.state)"'
-            fi
+            and ($label == "" or any(.labels.nodes[]; .name == $label))))' |
+          if fields="$(flag --json)"; then
+            jq --arg fields "$fields" 'map(. as $pr | reduce ($fields | split(",")[]) as $f ({}; .[$f] = ($pr[$f] | if type == "object" and has("nodes") then .nodes else . end)))' | emit
+          else
+            jq -r '.[] | "\(.number)\t\(.title)\t\(.headRefName)\t\(.state)"'
+          fi
         ;;
       checks)
         record READ
@@ -333,7 +339,8 @@ case "${1:-}" in
       "$base") jq --arg url "$url" '{name, full_name: "\(.owner)/\(.name)", owner: {login: .owner}, html_url: $url, default_branch: "main", private: false}' "$repo" | emit ;;
       "$base"/pulls) all_prs | jq 'map({number, title, state: (if .state == "OPEN" then "open" else "closed" end), head: {ref: .headRefName}, html_url: .url})' | emit ;;
       "$base"/pulls/[0-9]*/comments)
-        number="${path#"$base"/pulls/}"; number="${number%%/*}"
+        number="${path#"$base"/pulls/}"
+        number="${number%%/*}"
         pr_json "$number" | jq '[.reviewThreads.nodes[] | .path as $p | .line as $l | .originalLine as $o
           | .comments.nodes as $c | $c | to_entries[] | .value + {
             id: .value.databaseId, user: {login: .value.author.login}, html_url: .value.url,
@@ -341,18 +348,21 @@ case "${1:-}" in
             in_reply_to_id: (if .key > 0 then $c[0].databaseId else null end)}]' | emit
         ;;
       "$base"/pulls/[0-9]*/reviews)
-        number="${path#"$base"/pulls/}"; number="${number%%/*}"
+        number="${path#"$base"/pulls/}"
+        number="${number%%/*}"
         pr_json "$number" | jq '[.reviews.nodes[] | . + {id: .databaseId, user: {login: .author.login}, html_url: .url, submitted_at: .submittedAt}]' | emit
         ;;
       "$base"/pulls/[0-9]*/files)
-        number="${path#"$base"/pulls/}"; number="${number%%/*}"
+        number="${path#"$base"/pulls/}"
+        number="${number%%/*}"
         pr_json "$number" | jq '[.files[] | {filename: .path}]' | emit
         ;;
       "$base"/pulls/[0-9]*)
         rest_pr "${path##*/}" | emit
         ;;
       "$base"/issues/[0-9]*/comments)
-        number="${path#"$base"/issues/}"; number="${number%%/*}"
+        number="${path#"$base"/issues/}"
+        number="${number%%/*}"
         pr_json "$number" | jq '[.comments.nodes[] | . + {id: .databaseId, user: {login: .author.login}, html_url: .url}]' | emit
         ;;
       "$base"/contents | "$base"/contents/*)
@@ -360,7 +370,8 @@ case "${1:-}" in
         ;;
       "$base"/labels*) echo '[]' | emit ;;
       "$base"/collaborators/*/permission)
-        login="${path#"$base"/collaborators/}"; login="${login%%/*}"
+        login="${path#"$base"/collaborators/}"
+        login="${login%%/*}"
         jq --arg l "$login" '{permission: (if (.pushAccess | index($l)) then "write" else "read" end), user: {login: $l}}' "$repo" | emit
         ;;
       *) unsupported ;;
