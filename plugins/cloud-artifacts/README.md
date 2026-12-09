@@ -11,7 +11,7 @@ The SessionStart hook reads the latest release of each package in `CLOUD_ARTIFAC
 
 An upgrade removes the links the previous version created, so an executable a release drops stops resolving. When `~/.local/bin` isn't on `PATH`, the hook adds it for the session's commands.
 
-The hook reports one line per package as session context, asks Claude Code to scan for skills again so a skill it linked works from the first prompt, and exits 0 even when the store is down. The shared installs use a 100-second budget. The SessionStart hook has a 180-second timeout for shared packages and personal layers together. The hook reports skipped packages when the install runs out of time. The installer skips link paths that someone else has filled with a regular file or directory.
+The hook reports one line per package as session context, asks Claude Code to scan for skills again so a skill it linked works from the first prompt, and exits 0 even when the store is down. The shared installs use a 100-second budget and the layer download 45 seconds. Both also stop at one deadline 10 seconds before the SessionStart hook's 180-second timeout, which would discard the whole report. The hook reports skipped packages when the install runs out of time. The installer skips link paths that someone else has filled with a regular file or directory.
 
 ## Set up a cloud environment
 

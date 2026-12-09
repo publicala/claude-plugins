@@ -465,6 +465,20 @@ describe("install.sh", () => {
     expect(requests).toHaveLength(0);
   });
 
+  test("skips packages past the session start deadline", async () => {
+    await publishSkill("tool", "1.0.0");
+
+    const run = await runHook({
+      CLOUD_ARTIFACTS_PACKAGES: "tool",
+      CLOUD_ARTIFACTS_DEADLINE: String(Math.floor(Date.now() / 1000)),
+    });
+
+    expect(run.context).toBe(
+      "cloud-artifacts: tool: skipped, the install ran out of its time budget\n",
+    );
+    expect(requests).toHaveLength(0);
+  });
+
   test("reports a package it cannot move into place", async () => {
     await publishSkill("tool", "1.0.0");
     const home = await temporaryDirectory();

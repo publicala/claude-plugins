@@ -20,6 +20,8 @@ fi
 . "${0%/*}/store.sh"
 # shellcheck source=layer-ownership.sh
 . "${0%/*}/layer-ownership.sh"
+# shellcheck source=commands.sh
+. "${0%/*}/commands.sh"
 
 # The environment's network secret replaces this placeholder on the way out,
 # so the real token never enters the session.
@@ -603,8 +605,7 @@ main() {
   fi
 
   package="env-layer-$id"
-  # Shares the SessionStart timeout with the installer, which runs first.
-  store_deadline=$(($(date +%s) + ${CLOUD_LAYERS_BUDGET_SECONDS:-45}))
+  store_deadline=$(deadline_within "${CLOUD_LAYERS_BUDGET_SECONDS:-45}")
   fetch_layer && apply_layer
 }
 

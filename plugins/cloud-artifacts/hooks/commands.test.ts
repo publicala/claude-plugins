@@ -23,6 +23,10 @@ async function temporaryDirectory(): Promise<string> {
   return path;
 }
 
+function now(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
 // Runs a script after sourcing commands.sh, the way a hook does. stdin stays
 // open, so a command that reads it would wait.
 async function runWithCommands(
@@ -63,6 +67,34 @@ async function homeWithLocalClaude() {
 
   return { home, localBin };
 }
+
+describe("deadline_within", () => {
+  test.each([
+    ["CLOUD_ARTIFACTS_DEADLINE when it comes first", 5, 5],
+    ["the budget when it comes first", 500, 100],
+  ])("takes %s", async (_case, deadlineIn, expectedIn) => {
+    const start = now();
+    const run = await runWithCommands("deadline_within 100", {
+      CLOUD_ARTIFACTS_DEADLINE: String(start + deadlineIn),
+    });
+
+    expect(Number(run.stdout) - start).toBeGreaterThanOrEqual(expectedIn);
+    expect(Number(run.stdout) - start).toBeLessThanOrEqual(expectedIn + 1);
+  });
+
+  test.each(["", "soon", "-5"])(
+    "takes the budget when CLOUD_ARTIFACTS_DEADLINE is %j",
+    async (deadline) => {
+      const start = now();
+      const run = await runWithCommands("deadline_within 100", {
+        CLOUD_ARTIFACTS_DEADLINE: deadline,
+      });
+
+      expect(Number(run.stdout) - start).toBeGreaterThanOrEqual(100);
+      expect(Number(run.stdout) - start).toBeLessThanOrEqual(101);
+    },
+  );
+});
 
 describe("resolve_command", () => {
   test.each(["", "/"])(

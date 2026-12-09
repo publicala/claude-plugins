@@ -637,6 +637,53 @@ describe("layer.sh", () => {
     },
   );
 
+  test("gives both installs one deadline 10 seconds inside the hook's timeout", async () => {
+    const directory = await temporaryDirectory();
+    const sessionStart = join(directory, "session-start.sh");
+    const stub =
+      'printf \'{"hookSpecificOutput":{"additionalContext":"%s %s"}}\\n\' "${0##*/}" "$CLOUD_ARTIFACTS_DEADLINE"\n';
+    await Promise.all([
+      copyFile(join(import.meta.dir, "session-start.sh"), sessionStart),
+      writeFile(join(directory, "install.sh"), stub),
+      writeFile(join(directory, "layer.sh"), stub),
+    ]);
+    const hookSeconds = Number(
+      /^hook_seconds=(\d+)$/m.exec(readFileSync(sessionStart, "utf8"))?.[1],
+    );
+    const started = Math.floor(Date.now() / 1000);
+
+    const session = await runHookIn(directory, {}, ["sh", sessionStart]);
+    const [install, layer] = session.context
+      .split("\n")
+      .map((line) => line.split(" "));
+
+    expect(
+      hooks.hooks.SessionStart.flatMap((entry) => entry.hooks).find((hook) =>
+        hook.command.endsWith('/hooks/session-start.sh"'),
+      )?.timeout,
+    ).toBe(hookSeconds);
+    expect(install?.[0]).toBe("install.sh");
+    expect(layer?.[0]).toBe("layer.sh");
+    expect(install?.[1]).toBe(layer?.[1]);
+    expect(Number(layer?.[1]) - started).toBeGreaterThanOrEqual(
+      hookSeconds - 10,
+    );
+    expect(Number(layer?.[1]) - started).toBeLessThanOrEqual(hookSeconds - 9);
+  });
+
+  test("stops the layer download at the session start deadline", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+
+    const session = await runHook({
+      CLOUD_ARTIFACTS_DEADLINE: String(Math.floor(Date.now() / 1000)),
+    });
+
+    expect(requests).toEqual([]);
+    expect(session.context).toBe(
+      `cloud-layers: ${PACKAGE}: unable to read the latest release from the store: the install ran out of its time budget\n`,
+    );
+  });
+
   test("a later session reuses the unpacked version and sends CLAUDE.md again", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
