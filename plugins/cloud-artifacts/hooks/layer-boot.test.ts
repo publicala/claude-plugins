@@ -65,6 +65,12 @@ async function installRelease(
   return directory;
 }
 
+function isoSecondsAgo(seconds: number): string {
+  return new Date(Date.now() - seconds * 1000)
+    .toISOString()
+    .replace(/\.\d+Z$/, "Z");
+}
+
 async function recordApplied(
   layer: Layer,
   version: string,
@@ -81,7 +87,8 @@ async function recordApplied(
       directory: layer.directory(version),
       boot: join(layer.directory(version), "boot.sh"),
       session_id: SESSION,
-      applied_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+      started_at: isoSecondsAgo(0),
+      applied_at: isoSecondsAgo(0),
       ...changes,
     }),
   );
@@ -222,24 +229,26 @@ describe.skipIf(!hasTimeout())("layer-boot.sh", () => {
     );
   });
 
-  test("waits for the applied.json of this session start", async () => {
+  test("waits for the applied.json of this session start, past a start of the same session seconds before", async () => {
     const layer = await layerHome();
     await installRelease(layer, "2.0.0", 'echo 2.0.0 > "$HOME/booted"\n');
-    await recordApplied(layer, "1.0.0", {
-      applied_at: "2026-01-01T00:00:00Z",
-    });
+    await recordApplied(layer, "1.0.0", { started_at: isoSecondsAgo(4) });
+    await mkdir(layer.run("1.0.0"), { recursive: true });
+    await writeFile(join(layer.run("1.0.0"), "claim"), "");
 
+    const startedAt = isoSecondsAgo(0);
     const boot = startBoot(layer, { CLOUD_LAYERS_BOOT_WAIT_SECONDS: "15" });
     await Bun.sleep(1500);
     expect(existsSync(join(layer.home, "booted"))).toBe(false);
-    await recordApplied(layer, "2.0.0");
+    await recordApplied(layer, "2.0.0", { started_at: startedAt });
 
     expect((await boot.finished).exitCode).toBe(0);
     expect(readFileSync(join(layer.home, "booted"), "utf8")).toBe("2.0.0\n");
   });
 
   test.each([
-    ["is older", { applied_at: "2026-01-01T00:00:00Z" }],
+    ["started earlier", { started_at: isoSecondsAgo(5) }],
+    ["has no start", { started_at: null }],
     ["belongs to another session", { session_id: "session-2" }],
   ])("ends quietly when the only applied.json %s", async (_case, applied) => {
     const layer = await layerHome();

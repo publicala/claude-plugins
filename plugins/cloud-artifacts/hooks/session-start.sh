@@ -3,9 +3,11 @@
 # Runs the shared install before the layer, so a layer command that
 # collides with a shared executable always finds it and reports it.
 hooks_directory=${0%/*}
-# layer-boot.sh gets the same session id, and waits for the record that holds it.
+# layer-boot.sh starts with this hook and gets the same session id. It waits
+# for the record that holds both, so it never takes an earlier start's record.
+CLOUD_LAYERS_SESSION_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 CLOUD_LAYERS_SESSION_ID=$(jq -r '.session_id // empty' 2>/dev/null)
-export CLOUD_LAYERS_SESSION_ID
+export CLOUD_LAYERS_SESSION_ID CLOUD_LAYERS_SESSION_STARTED_AT
 shared_output=$(sh "$hooks_directory/install.sh" --prefer-shared-executables </dev/null)
 layer_output=$(sh "$hooks_directory/layer.sh" </dev/null)
 

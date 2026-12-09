@@ -458,6 +458,9 @@ describe("layer.sh", () => {
         boot: join(session?.installed("1.0.0") ?? "", "boot.sh"),
         session_id: "session-1",
       });
+      expect(JSON.stringify(session?.applied())).toMatch(
+        /"started_at":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"/,
+      );
       expect(boot?.exitCode).toBe(0);
       expect(readFileSync(join(home, "booted"), "utf8")).toBe("1.0.0\n");
     },

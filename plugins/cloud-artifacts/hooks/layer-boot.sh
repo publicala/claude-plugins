@@ -28,12 +28,13 @@ limit_seconds=$(positive_seconds "${CLOUD_LAYERS_BOOT_SECONDS:-}" 300)
 started=$(date +%s)
 session_id=$(jq -r '.session_id // empty' 2>/dev/null)
 
-# The hooks start together, so this run's record may predate this hook by a
-# moment. The session id keeps another session's record out.
+# The SessionStart that started this hook started the layer hook too, so its
+# record holds a start within a moment of this one. An earlier start of the
+# same session, even seconds ago, records another time.
 current_record() {
   jq -ce --argjson started "$started" --arg session_id "$session_id" '
-    select((.applied_at | fromdateiso8601) >= $started - 5
-      and ($session_id == "" or .session_id == $session_id))
+    select((.started_at | strings | fromdateiso8601) - $started | . >= -2 and . <= 2)
+    | select($session_id == "" or .session_id == $session_id)
     | {status, package, version, directory, boot}' "$applied_file" 2>/dev/null
 }
 
