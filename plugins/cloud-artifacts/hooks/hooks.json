@@ -1,5 +1,5 @@
 {
-  "description": "Installs the packages listed in CLOUD_ARTIFACTS_PACKAGES from CLOUD_ARTIFACTS_URL at session start, and applies the session owner's layer when CLOUD_LAYERS is 1.",
+  "description": "Installs the packages listed in CLOUD_ARTIFACTS_PACKAGES from CLOUD_ARTIFACTS_URL at session start, and applies the session owner's layer when CLOUD_LAYERS is 1. The layer's boot script runs in the background.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,16 @@
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\"",
             "timeout": 180
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/layer-boot.sh\"",
+            "asyncRewake": true,
+            "timeout": 540
           }
         ]
       }
