@@ -6,6 +6,7 @@ import { join, posix } from "node:path";
 import { type Node, parseTree } from "jsonc-parser";
 
 import { type Finding, lineAt, type Annotation } from "./workflow-command";
+import { isShellScript } from "./shell-scripts";
 import { unquoteSkillVariables } from "./skill-variables";
 import { readTypeScript } from "./typescript-source";
 
@@ -13,6 +14,21 @@ const SCANNED = /\.(?:ts|md|json|html|css)$/;
 
 // A path behind a variable Claude Code expands, anywhere in a file.
 const VARIABLE_PATH = /\$\{(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\}[\w.@~+/-]*/g;
+
+// A shell script also reads the variable without braces, quoted or not.
+const SHELL_VARIABLE_PATH =
+  /\$(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\b["']?([\w.@~+/-]*)/g;
+
+// The script's own directory, as $0 or BASH_SOURCE names it, quoted or
+// not, then the path after it.
+const SCRIPT_DIRECTORY_PATH = new RegExp(
+  String.raw`(\$\{(?:0|BASH_SOURCE(?:\[0\])?)%/\*\}|\$\(dirname\s+(?:--\s+)?"?\$(?:0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(?:\[0\])?\})"?\s*\))["']?([\w.@~+/-]*)`,
+  "g",
+);
+
+// A shell comment line, which reads no file. Blanking it keeps every
+// line where it was.
+const SHELL_COMMENT = /^[ \t]*#.*$/gm;
 
 // A Markdown link or image destination, inline or in a definition.
 const LINK_DESTINATION = /(?:\]\(\s*<?|^ {0,3}\[[^\]]+\]:\s*<?)([^\s)>]+)/gm;
@@ -73,8 +89,9 @@ interface Reference {
  * Finds the paths in a plugin file that resolve above the plugin's root:
  * `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_SKILL_DIR}` paths anywhere, links
  * in Markdown, module specifiers and paths built on the file's directory
- * in code, `src` and `href` in HTML, `@import` and `url()` in CSS, and
- * the paths of plugin.json. Other
+ * in code, paths built on the script's directory in a shell script,
+ * `src` and `href` in HTML, `@import` and `url()` in CSS, and the paths of
+ * plugin.json. Other
  * relative paths (a command's argument, a string of data) resolve from a
  * directory the file does not name, so they are left alone. The file's
  * path is relative to the repository root.
@@ -91,18 +108,27 @@ export function findEscapingPaths(path: string, text: string): Finding[] {
   const directory = path.endsWith("/.claude-plugin/plugin.json")
     ? pluginRoot
     : posix.dirname(path);
-  const source = unquoteSkillVariables(text);
+  const isShell = isShellScript(path, text);
+  const source = unquoteSkillVariables(
+    isShell
+      ? text.replaceAll(SHELL_COMMENT, (comment) => " ".repeat(comment.length))
+      : text,
+  );
+  const variableBase = (variable: string | undefined): string | undefined =>
+    variable === "CLAUDE_PLUGIN_ROOT" ? pluginRoot : skillDirectory;
 
   const references: Reference[] = [
     ...[...source.matchAll(VARIABLE_PATH)].map(
       ({ 0: written, 1: variable, index }) => ({
         index,
         written,
-        base: variable === "CLAUDE_PLUGIN_ROOT" ? pluginRoot : skillDirectory,
+        base: variableBase(variable),
         relativePath: written.replace(/^\$\{\w+\}\/?/, ""),
       }),
     ),
-    ...fileReferences(path, source, directory),
+    ...(isShell
+      ? shellReferences(source, directory, variableBase)
+      : fileReferences(path, source, directory)),
   ];
 
   return references
@@ -205,6 +231,37 @@ function fileReferences(
   }
 
   return codeReferences(source, directory);
+}
+
+/**
+ * The paths a shell script reads that a Markdown or TypeScript file
+ * would write another way: a variable Claude Code sets, written without
+ * braces, and a path built on the script's own directory.
+ */
+function shellReferences(
+  source: string,
+  directory: string,
+  variableBase: (variable: string | undefined) => string | undefined,
+): Reference[] {
+  const variables = [...source.matchAll(SHELL_VARIABLE_PATH)].map(
+    ({ 1: variable, 2: path = "", index }) => ({
+      index,
+      written: `$${variable ?? ""}${path}`,
+      base: variableBase(variable),
+      relativePath: path.replace(/^\//, ""),
+    }),
+  );
+
+  const scriptDirectories = [...source.matchAll(SCRIPT_DIRECTORY_PATH)].map(
+    ({ 1: scriptDirectory = "", 2: path = "", index }) => ({
+      index,
+      written: `${scriptDirectory}${path}`,
+      base: directory,
+      relativePath: path.replace(/^\//, ""),
+    }),
+  );
+
+  return [...variables, ...scriptDirectories];
 }
 
 /**
@@ -343,26 +400,28 @@ function manifestPaths(source: string): { index: number; written: string }[] {
 }
 
 /**
- * Checks the code, docs and data of every plugin. A committed symlink is
- * the way to share a file, so symlinks are skipped.
+ * Checks the code, docs, data and shell scripts of every plugin. A
+ * committed symlink is the way to share a file, so symlinks are skipped.
  */
 export async function validatePluginPaths(
   root: string,
   files: string[],
 ): Promise<Annotation[]> {
-  const scanned = files.filter(
+  const pluginFiles = files.filter(
     (path) =>
-      path.startsWith("plugins/") &&
-      SCANNED.test(path) &&
-      !lstatSync(join(root, path)).isSymbolicLink(),
+      path.startsWith("plugins/") && lstatSync(join(root, path)).isFile(),
   );
 
   const problems = await Promise.all(
-    scanned.map(async (file) =>
-      findEscapingPaths(file, await Bun.file(join(root, file)).text()).map(
-        (finding) => Object.assign(finding, { file }),
-      ),
-    ),
+    pluginFiles.map(async (file) => {
+      const text = await Bun.file(join(root, file)).text();
+
+      return SCANNED.test(file) || isShellScript(file, text)
+        ? findEscapingPaths(file, text).map((finding) =>
+            Object.assign(finding, { file }),
+          )
+        : [];
+    }),
   );
 
   return problems.flat();
