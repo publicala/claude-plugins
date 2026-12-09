@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 
 import { repoFiles } from "./repo-files";
+import { shellScripts } from "./shell-scripts";
 import { readTypeScript } from "./typescript-source";
 import { lineAt } from "./workflow-command";
 
@@ -28,9 +29,6 @@ const SHELL_FIX =
   'Write "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" for the config directory and "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" for the account file, with no fallback to $HOME.';
 const TYPESCRIPT_FIX =
   'Write process.env["CLAUDE_CONFIG_DIR"] || join(homedir(), ".claude") for the config directory and join(process.env["CLAUDE_CONFIG_DIR"] || homedir(), ".claude.json") for the account file, with no fallback to homedir().';
-
-const SHELL_SHEBANG =
-  /^#!\s*(?:\S*\/)?(?:env\s+(?:-\S+\s+)*)?(?:sh|bash|zsh)(?:\s|$)/;
 
 // $HOME/.claude, ${HOME}/.claude, "$HOME"/.claude or ~/.claude, which the
 // account file and every path under the config directory start with.
@@ -64,11 +62,6 @@ const TYPESCRIPT_CONFIG_DIRECTORY_FALLBACK =
 
 // A fallback that applies only when CLAUDE_CONFIG_DIR is unset.
 const TYPESCRIPT_UNSET_ONLY_FALLBACK = /CLAUDE_CONFIG_DIR\b["'\]]*\s*\?\?/g;
-
-/** Whether a file's first line runs it with sh, bash or zsh. */
-function hasShellShebang(text: string): boolean {
-  return SHELL_SHEBANG.test(text.split("\n", 1)[0] ?? "");
-}
 
 /**
  * The lines of a shell script that reach Claude's files outside the profile
@@ -142,17 +135,13 @@ const pluginFiles = repoFiles(ROOT, "plugins").filter((path) =>
 );
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 
-const shellScripts = pluginFiles.filter(
-  (path) =>
-    path.endsWith(".sh") ||
-    (!basename(path).includes(".") && hasShellShebang(read(path))),
-);
+const pluginShellScripts = shellScripts(ROOT, "plugins");
 const modules = pluginFiles.filter(
   (path) => path.endsWith(".ts") && !path.endsWith(".test.ts"),
 );
 
 const sites = [
-  ...shellScripts.flatMap((path) =>
+  ...pluginShellScripts.flatMap((path) =>
     shellLinesOutsideProfile(read(path)).map((line) => ({
       path,
       line,
@@ -170,7 +159,7 @@ const sites = [
 
 describe("CLAUDE_CONFIG_DIR", () => {
   test("every plugin script finds Claude's files through CLAUDE_CONFIG_DIR", () => {
-    expect(shellScripts.length).toBeGreaterThan(5);
+    expect(pluginShellScripts.length).toBeGreaterThan(5);
     expect(modules.length).toBeGreaterThan(5);
     expect(
       sites
@@ -275,21 +264,5 @@ describe("typeScriptLinesOutsideProfile", () => {
         ].join("\n"),
       ),
     ).toEqual([]);
-  });
-});
-
-describe("hasShellShebang", () => {
-  test("reads sh, bash and zsh, directly or through env", () => {
-    expect(
-      [
-        "#!/bin/sh\necho",
-        "#!/usr/bin/env bash",
-        "#!/bin/zsh -e",
-        "#!/usr/bin/env -S bash -e",
-        "#!/usr/bin/env bun",
-        "#!/usr/bin/env node",
-        "echo #!/bin/sh",
-      ].map(hasShellShebang),
-    ).toEqual([true, true, true, true, false, false, false]);
   });
 });
