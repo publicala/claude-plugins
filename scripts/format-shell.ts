@@ -73,7 +73,10 @@ export function main(root = ROOT, args = process.argv.slice(2)): number {
     options: { check: { type: "boolean", default: false } },
     allowPositionals: true,
   });
-  const paths = shellScripts(root, ...positionals);
+  const paths = shellScripts(
+    root,
+    ...positionals.map((path) => `:(literal)${path}`),
+  );
   const problems: (Finding & { file: string })[] = [];
   let rewritten = 0;
 

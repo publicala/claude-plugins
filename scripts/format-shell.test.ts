@@ -178,6 +178,25 @@ describe("main", () => {
     }
   });
 
+  test("takes each path after -- literally, as a file name", async () => {
+    const result = await run(
+      {
+        "hooks/[x].sh": UNFORMATTED,
+        "hooks/x.sh": UNFORMATTED,
+        "--notes": "Notes.\n",
+      },
+      ["--", "hooks/[x].sh", "--notes"],
+    );
+
+    try {
+      expect(result.code).toBe(0);
+      expect(result.read("hooks/[x].sh")).toBe(FORMATTED);
+      expect(result.read("hooks/x.sh")).toBe(UNFORMATTED);
+    } finally {
+      await result.cleanUp();
+    }
+  });
+
   test.each([[[]], [["--check"]]])(
     "fails on a script shfmt can't parse, with arguments %p",
     async (args) => {
