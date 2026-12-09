@@ -2585,23 +2585,52 @@ describe("layer.sh plugins", () => {
 });
 
 // The real CLI, in a profile of its own. It needs no login for these calls.
+// CI installs a pinned release (ci.yml, Install Claude Code), so the test
+// fails there without one, and runs wherever else claude is on PATH.
 const realClaude = Bun.which("claude");
+const requiresRealClaude = process.env["CI"] === "true";
 
-// The version from which the hook installs, as layer.sh's
-// plugin_install_minimum gives it.
-function installsWith(claude: string | null): boolean {
-  if (claude === null) {
-    return false;
+function versionOf(claude: string): string {
+  return Bun.spawnSync([claude, "--version"], {
+    stdin: "ignore",
+  }).stdout.toString();
+}
+
+// The version from which the hook installs.
+function installMinimum(): string {
+  const minimum = /^plugin_install_minimum=(\S+)$/m.exec(
+    readFileSync(join(import.meta.dir, "layer.sh"), "utf8"),
+  )?.[1];
+
+  if (minimum === undefined) {
+    throw new Error("layer.sh sets no plugin_install_minimum.");
   }
 
-  const found = /^(\d+)\.(\d+)\.(\d+)/.exec(
-    Bun.spawnSync([claude, "--version"], { stdin: "ignore" }).stdout.toString(),
+  return minimum;
+}
+
+// The pinned release can predate the version the hook installs from. Then
+// a stand-in reports that version and hands every other call to the real
+// CLI, whose plugin commands are the ones under test.
+async function claudeFolderForHook(
+  claude: string,
+  folder: string,
+): Promise<string> {
+  const minimum = installMinimum();
+  const version = /^\d+\.\d+\.\d+/.exec(versionOf(claude))?.[0] ?? "0.0.0";
+
+  if (Bun.semver.order(version, minimum) >= 0) {
+    return dirname(claude);
+  }
+
+  await mkdir(folder, { recursive: true });
+  await writeFile(
+    join(folder, "claude"),
+    `#!/bin/sh\nif [ "$*" = --version ]; then\n  echo "${minimum} (Claude Code)"\n  exit 0\nfi\nexec ${JSON.stringify(claude)} "$@"\n`,
+    { mode: 0o755 },
   );
 
-  return (
-    found !== null &&
-    Bun.semver.order(found.slice(1, 4).join("."), "2.1.339") >= 0
-  );
+  return folder;
 }
 
 function profileCli(home: string, ...args: string[]) {
@@ -2617,19 +2646,31 @@ function profileCli(home: string, ...args: string[]) {
   return cli.stdout.toString();
 }
 
-describe.skipIf(!installsWith(realClaude))(
+describe.skipIf(realClaude === null && !requiresRealClaude)(
   "layer.sh with the claude CLI",
   () => {
     test("installs the layer's plugins with their hooks and agents in a throwaway profile, and removes them with the layer", async () => {
+      if (realClaude === null) {
+        throw new Error(
+          "CI runs this test with the claude CLI that ci.yml installs, and PATH holds none.",
+        );
+      }
+
+      expect(versionOf(realClaude)).toMatch(/^\d+\.\d+\.\d+ \(Claude Code\)/);
+
       await publishLayer("1.0.0", pluginManifest, pluginFiles);
       const home = await homeFor(null);
       await mkdir(join(home, "profile"));
       await writeAccount(join(home, "profile"), `ada@${DOMAIN}`);
+      const claudeFolder = await claudeFolderForHook(
+        realClaude,
+        join(home, "claude-bin"),
+      );
       const environment = {
         CLAUDE_CODE_REMOTE: "true",
         CLAUDE_CONFIG_DIR: join(home, "profile"),
         CLAUDE_PLUGIN_ROOT: join(import.meta.dir, ".."),
-        PATH: `${dirname(realClaude ?? "")}${delimiter}${process.env["PATH"] ?? ""}`,
+        PATH: `${claudeFolder}${delimiter}${process.env["PATH"] ?? ""}`,
       };
       const sessionStart = [
         "sh",
