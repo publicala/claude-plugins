@@ -199,6 +199,11 @@ const MAX_STRIP_SENTENCE_LENGTH = 24;
 const MIN_WHY_SENTENCES = 2;
 /** A guard title shares its line with the recommendation badge. */
 const MAX_GUARD_TITLE_LENGTH = 60;
+/** A session writes new code where it lands, so a guard title moves nothing. */
+const GUARD_TITLE_REFUSED_OPENER = "Move";
+/** On the page, these read as the pull request under review. */
+const PARTICULAR_CHANGE =
+  /\bthis (?:branch|PR|pull request|change|commit|diff)\b/i;
 const MAX_CASE_LENGTH = 110;
 const MAX_VERDICT_LENGTH = 140;
 /** A close call shows its two sides one under the other, each in a line or two. */
@@ -727,6 +732,11 @@ function shownLength(title: string): number {
   return Array.from(title.replaceAll("`", "")).length;
 }
 
+/** The first word as the page shows it, without backticks. */
+function firstShownWord(text: string): string {
+  return text.replaceAll("`", "").trim().split(/\s+/, 1)[0] ?? "";
+}
+
 /**
  * Every card title opens with the action, fits on one line, and, for a
  * change, opens with the word its verb chip names.
@@ -737,8 +747,7 @@ function ensureTitle(
   options: { max?: number; verb?: (typeof VERBS)[number] } = {},
 ): void {
   const max = options.max ?? MAX_TITLE_LENGTH;
-  // Inline code renders without its backticks, so the reader sees this word first.
-  const first = title.replaceAll("`", "").trim().split(/\s+/, 1)[0] ?? "";
+  const first = firstShownWord(title);
   ensure(
     !isOneOf(ARTICLES, first),
     `${owner} has a title that opens with "${first}", which reads as a statement. Open with the action, such as "Delete the stack list" or "Read every order total from \`Order::total()\`".`,
@@ -771,6 +780,26 @@ function ensureTitle(
 }
 
 /**
+ * A guard title is the rule every later pull request follows, and the
+ * user reads it before the code under it, so its verb names what a
+ * session does in the code it writes and its subject is any pull request.
+ */
+function ensureGuardTitle(owner: string, title: string): void {
+  ensureTitle(owner, title, { max: MAX_GUARD_TITLE_LENGTH });
+
+  ensure(
+    firstShownWord(title) !== GUARD_TITLE_REFUSED_OPENER,
+    `${owner} has a title that opens with "${GUARD_TITLE_REFUSED_OPENER}". A session writes new code where it lands, so name what it does there, such as "Write", "Read", "Replace" or "Keep": "Validate each order in \`validate()\`".`,
+  );
+
+  const particular = PARTICULAR_CHANGE.exec(title.replaceAll("`", ""))?.[0];
+  ensure(
+    particular === undefined,
+    `${owner} has a title that names "${particular ?? ""}", which reads as the pull request under review. The title holds for every pull request, so name any one, such as "a PR" or "each PR".`,
+  );
+}
+
+/**
  * A tool is named as the repository's own people name it, so a new tool
  * needs no list here. A rung names a kind of check, never the tool.
  */
@@ -796,7 +825,7 @@ function ensureTitleOmitsTool(
   title: string,
   tool: string,
 ): void {
-  const firstWord = tool.replaceAll("`", "").trim().split(/\s+/, 1)[0] ?? "";
+  const firstWord = firstShownWord(tool);
   if (firstWord.length < 3) {
     return;
   }
@@ -1602,7 +1631,7 @@ function resolveCandidate(
     isFilledString(candidate.title),
     `${owner} needs a title: the rule in plain words.`,
   );
-  ensureTitle(owner, candidate.title, { max: MAX_GUARD_TITLE_LENGTH });
+  ensureGuardTitle(owner, candidate.title);
   ensure(
     isFilledString(candidate.case),
     `${owner} needs "case": what the code does that the session did not expect, then the damage, such as "A refund built from the lines skips the discount: it pays back the full price."`,
@@ -1833,9 +1862,7 @@ function resolveNotNow(
       isId(item.id) && isFilledString(item.title) && isFilledString(item.why),
       `Every not-now candidate needs an id, a title and a why: the reason the cost gate stopped it. ${ID_RULE}`,
     );
-    ensureTitle(`Not-now candidate '${item.id}'`, item.title, {
-      max: MAX_GUARD_TITLE_LENGTH,
-    });
+    ensureGuardTitle(`Not-now candidate '${item.id}'`, item.title);
 
     const threads = item.threads ?? [];
     ensure(
