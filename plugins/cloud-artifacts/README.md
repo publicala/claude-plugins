@@ -116,4 +116,4 @@ Layers assume one account per home directory.
 
 ## Requirements
 
-`curl`, `jq`, `tar` and `sha256sum` (or `shasum`) on `PATH`. Personal layers also use `realpath`, and a boot script runs only with `timeout` on `PATH`.
+`curl`, `jq`, `tar` and `sha256sum` (or `shasum`) on `PATH`. Personal layers also use `realpath`. A boot script runs only with `bash` and a `timeout` that takes `--kill-after` on `PATH`, outside `~/.local/bin`, where the layer's commands live.

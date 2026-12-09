@@ -210,24 +210,35 @@ describe.skipIf(!hasTimeout())("layer-boot.sh", () => {
     );
   });
 
-  test("finds the layer's commands on PATH, which never replace its own runner", async () => {
-    const layer = await layerHome();
-    const bin = join(layer.home, ".local/bin");
-    await mkdir(bin, { recursive: true });
-    await writeFile(join(bin, "tools"), '#!/bin/sh\necho "tools $*"\n', {
-      mode: 0o755,
-    });
-    await writeFile(join(bin, "timeout"), "#!/bin/sh\nexit 0\n", {
-      mode: 0o755,
-    });
-    await installRelease(layer, "1.0.0", 'tools ready > "$HOME/booted"\n');
-    await recordApplied(layer, "1.0.0");
+  test.each([
+    ["the hook's PATH lacks them", false],
+    ["the hook's PATH starts with them", true],
+  ])(
+    "finds the layer's commands, which never replace its runners, when %s",
+    async (_case, commandsFirst) => {
+      const layer = await layerHome();
+      const bin = join(layer.home, ".local/bin");
+      await mkdir(bin, { recursive: true });
+      await writeFile(join(bin, "tools"), '#!/bin/sh\necho "tools $*"\n', {
+        mode: 0o755,
+      });
+      await Promise.all(
+        ["timeout", "bash"].map((runner) =>
+          writeFile(join(bin, runner), "#!/bin/sh\nexit 0\n", { mode: 0o755 }),
+        ),
+      );
+      await installRelease(layer, "1.0.0", 'tools ready > "$HOME/booted"\n');
+      await recordApplied(layer, "1.0.0");
+      const path = process.env["PATH"] ?? "";
 
-    expect(await runBoot(layer)).toEqual(quiet);
-    expect(readFileSync(join(layer.home, "booted"), "utf8")).toBe(
-      "tools ready\n",
-    );
-  });
+      expect(
+        await runBoot(layer, commandsFirst ? { PATH: `${bin}/:${path}` } : {}),
+      ).toEqual(quiet);
+      expect(readFileSync(join(layer.home, "booted"), "utf8")).toBe(
+        "tools ready\n",
+      );
+    },
+  );
 
   test("waits for the applied.json of this session start, past a start of the same session seconds before", async () => {
     const layer = await layerHome();

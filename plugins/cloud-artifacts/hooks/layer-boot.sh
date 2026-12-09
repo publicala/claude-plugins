@@ -54,16 +54,30 @@ package=$(field package)
 version=$(field version)
 directory=$(field directory)
 
+bin_directory="$HOME/.local/bin"
+
+# The runners come from PATH without the layer's commands, so a layer command
+# named timeout or bash cannot stand in for them.
+runner_path=
+set -f
+old_ifs=$IFS
+IFS=:
+for entry in $PATH; do
+  [ "${entry%/}" = "$bin_directory" ] || runner_path="${runner_path:+$runner_path:}$entry"
+done
+IFS=$old_ifs
+set +f
+
 absolute_command() {
-  found=$(command -v "$1") || return 1
+  # shellcheck disable=SC2016 # The inner sh expands its own argument.
+  found=$(/usr/bin/env PATH="$runner_path" /bin/sh -c 'command -v "$1"' sh "$1") || return 1
   case "$found" in
     /*) printf '%s' "$found" ;;
     *) printf '%s/%s' "$PWD" "$found" ;;
   esac
 }
 
-# Resolved before the layer's commands join PATH and the script's directory
-# changes.
+# Resolved before the script's directory changes.
 if ! timeout_command=$(absolute_command timeout) || ! bash_command=$(absolute_command bash) ||
   ! "$timeout_command" --kill-after=1 5 true >/dev/null 2>&1; then
   printf 'cloud-layers: the boot script of %s %s did not run, since it needs bash and a timeout that takes --kill-after on PATH. The rest of the layer applied.\n' \
@@ -106,7 +120,6 @@ record_boot running
 
 working_directory="$directory/repos"
 [ -d "$working_directory" ] || working_directory=$directory
-bin_directory="$HOME/.local/bin"
 boot_path=$PATH
 case ":$PATH:" in
   *":$bin_directory:"*) ;;
