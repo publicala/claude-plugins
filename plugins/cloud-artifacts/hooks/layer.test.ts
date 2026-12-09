@@ -349,6 +349,14 @@ function sessionStartCommand(script: string): string {
   return command;
 }
 
+// Sources the file the way a session does, with a USER the file must not read.
+function pathAfterSourcing(environmentFile: string): string {
+  return Bun.spawnSync(
+    ["sh", "-c", '. "$1" && printf %s "$PATH"', "sh", environmentFile],
+    { env: { PATH: "/usr/bin:/bin", USER: "someone-else" } },
+  ).stdout.toString();
+}
+
 function run(command: string, environment: Record<string, string> = {}) {
   const child = Bun.spawnSync([command, "one", "two"], {
     env: { PATH: "/usr/bin:/bin", ...environment },
@@ -1328,16 +1336,18 @@ describe("layer.sh", () => {
     );
   });
 
-  test("puts the bin directory on the session's PATH", async () => {
+  test("puts the bin directory on the session's PATH as a literal path", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
-    const home = await homeFor("ada@acme-books.example");
+    const home = join(await temporaryDirectory(), 'home of $USER "ada"');
+    await mkdir(home);
+    await writeAccount(home, `ada@${DOMAIN}`);
     const environmentFile = join(home, "session.env");
     await writeFile(environmentFile, "");
 
     await runHookIn(home, { CLAUDE_ENV_FILE: environmentFile });
 
-    expect(readFileSync(environmentFile, "utf8")).toBe(
-      `export PATH="${home}/.local/bin:$PATH"\n`,
+    expect(pathAfterSourcing(environmentFile)).toBe(
+      `${home}/.local/bin:/usr/bin:/bin`,
     );
   });
 });
