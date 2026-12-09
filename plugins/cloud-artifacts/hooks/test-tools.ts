@@ -25,6 +25,7 @@ export function hasTimeout(
 const FAKE_CLAUDE = `#!/bin/sh
 call="$*"
 printf '%s\\n' "$call" >>"\${FAKE_CLAUDE_CALLS:-/dev/null}"
+printf '%s\\n' "\${CLAUDE_CONFIG_DIR:-}" >>"\${FAKE_CLAUDE_PROFILES:-/dev/null}"
 echo "fake claude: $call" >&2
 
 # Whether a line of $1 starts the call.
@@ -62,7 +63,8 @@ fi
 /**
  * Writes a stand-in for the claude CLI into a folder and returns its path.
  * Its environment drives it: FAKE_CLAUDE_CALLS names a file that gets one
- * line of arguments per call, FAKE_CLAUDE_VERSION and FAKE_CLAUDE_PLUGINS
+ * line of arguments per call, FAKE_CLAUDE_PROFILES one CLAUDE_CONFIG_DIR
+ * per call, FAKE_CLAUDE_VERSION and FAKE_CLAUDE_PLUGINS
  * set what `--version` and `plugin list --json` print, and FAKE_CLAUDE_FAIL
  * and FAKE_CLAUDE_HANG list the calls, one start per line, that exit 1 or
  * never end.

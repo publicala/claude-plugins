@@ -27,9 +27,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import hooks from "./hooks.json";
-import { hasTimeout } from "./test-tools";
+import { hasTimeout, writeFakeClaude } from "./test-tools";
 
 // A test runs the hook several times as a subprocess, with curl and tar.
 setDefaultTimeout(20_000);
@@ -1624,3 +1624,1019 @@ describe("layer.sh", () => {
     );
   });
 });
+
+function marketplaceFile(names: string[]): string {
+  return JSON.stringify({
+    name: "cloud-layer",
+    owner: { name: `ada@${DOMAIN}` },
+    plugins: names.map((name) => ({ name, source: `./plugins/${name}` })),
+  });
+}
+
+function pluginLayer(names: string[]) {
+  return {
+    plugins: names.map((name) => ({ name, path: `plugins/${name}` })),
+    marketplace: "cloud-layer",
+  };
+}
+
+const pluginManifest = pluginLayer(["notes", "tasks"]);
+
+const pluginFiles: Files = {
+  ".claude-plugin/marketplace.json": marketplaceFile(["notes", "tasks"]),
+  "plugins/notes/.claude-plugin/plugin.json": '{"name":"notes"}',
+  "plugins/notes/skills/jot/SKILL.md":
+    "---\nname: jot\ndescription: Jot a note\n---\nJot it down.\n",
+  "plugins/notes/commands/note.md": "Write a note.\n",
+  "plugins/notes/agents/scribe.md":
+    "---\nname: scribe\ndescription: Writes the notes\n---\nWrite the notes.\n",
+  "plugins/notes/hooks/hooks.json": JSON.stringify({
+    hooks: {
+      UserPromptSubmit: [
+        { hooks: [{ type: "command", command: "echo notes-hook" }] },
+      ],
+    },
+  }),
+  "plugins/tasks/.claude-plugin/plugin.json": '{"name":"tasks"}',
+  "plugins/tasks/skills/todo/SKILL.md":
+    "---\nname: todo\ndescription: List the tasks\n---\nList them.\n",
+};
+
+// The CLI calls a cloud session makes, after the store answers.
+function installCalls(layer: string, names = ["notes", "tasks"]): string[] {
+  return [
+    "--version",
+    "plugin list --json",
+    `plugin marketplace add ${layer} --scope user`,
+    ...names.map((name) => `plugin install ${name}@cloud-layer --scope user`),
+  ];
+}
+
+const removeCall = "plugin marketplace remove cloud-layer --scope user --json";
+
+function claudeCalls(home: string): string[] {
+  const calls = join(home, "claude-calls");
+
+  return existsSync(calls)
+    ? readFileSync(calls, "utf8").split("\n").filter(Boolean)
+    : [];
+}
+
+// PATH entries that hold no claude, so a test decides which claude a hook finds.
+function pathWithoutClaude(): string {
+  return (process.env["PATH"] ?? "")
+    .split(delimiter)
+    .filter((entry) => entry !== "" && !existsSync(join(entry, "claude")))
+    .join(delimiter);
+}
+
+async function cloudSession(
+  home: string,
+  environment: Record<string, string> = {},
+  command?: string[],
+) {
+  const bin = join(home, "fake-bin");
+  await writeFakeClaude(bin);
+
+  return runHookIn(
+    home,
+    {
+      CLAUDE_CODE_REMOTE: "true",
+      PATH: `${bin}${delimiter}${pathWithoutClaude()}`,
+      FAKE_CLAUDE_CALLS: join(home, "claude-calls"),
+      ...environment,
+    },
+    command,
+  );
+}
+
+function linked(home: string, entry: string): boolean {
+  return existsSync(join(home, ".claude", entry));
+}
+
+function pluginRecords(applied: Record<string, unknown>) {
+  return applied["plugins"];
+}
+
+describe("layer.sh plugins", () => {
+  test("links the plugins and calls no CLI outside a cloud session", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await writeFakeClaude(join(home, "fake-bin"));
+
+    const session = await runHookIn(home, {
+      PATH: `${join(home, "fake-bin")}${delimiter}${pathWithoutClaude()}`,
+      FAKE_CLAUDE_CALLS: join(home, "claude-calls"),
+    });
+
+    expect(claudeCalls(home)).toEqual([]);
+    expect(
+      ["skills/jot", "skills/todo", "commands/note.md"].map((entry) =>
+        linked(home, entry),
+      ),
+    ).toEqual([true, true, true]);
+    expect(session.context).toContain(
+      "Skills: 2. Commands: 1. Executables: 0. Plugins: 0",
+    );
+    expect(session.applied()).toMatchObject({
+      marketplace: null,
+      plugins: [
+        { name: "notes", id: "notes@cloud-layer", result: "linked" },
+        { name: "tasks", id: "tasks@cloud-layer", result: "linked" },
+      ],
+    });
+  });
+
+  test("installs each plugin from the package's marketplace in a cloud session, and keeps the CLI's output off the hook's JSON", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    const session = await cloudSession(home);
+    const layer = session.installed("1.0.0");
+
+    expect(session.exitCode).toBe(0);
+    expect(claudeCalls(home)).toEqual(installCalls(layer));
+    expect(
+      ["skills/jot", "skills/todo", "commands/note.md"].map((entry) =>
+        linked(home, entry),
+      ),
+    ).toEqual([false, false, false]);
+    expect(session.context).toContain(
+      `cloud-layers: ${PACKAGE} 1.0.0 applied. Skills: 0. Commands: 0. Executables: 0. Plugins: 2\n`,
+    );
+    expect(session.applied()).toMatchObject({
+      marketplace: {
+        name: "cloud-layer",
+        package: PACKAGE,
+        version: "1.0.0",
+        directory: layer,
+        config_directory: join(home, ".claude"),
+      },
+      plugins: [
+        {
+          name: "notes",
+          id: "notes@cloud-layer",
+          version: "1.0.0",
+          result: "installed",
+        },
+        {
+          name: "tasks",
+          id: "tasks@cloud-layer",
+          version: "1.0.0",
+          result: "installed",
+        },
+      ],
+    });
+    expect(
+      readFileSync(
+        join(home, ".local/state/cloud-layers/claude-plugin.log"),
+        "utf8",
+      ),
+    ).toContain("fake claude: a stray line on stdout");
+  });
+
+  test.each([
+    ["2.1.338", false],
+    ["2.1.339", true],
+    ["2.10.0", true],
+  ])(
+    "installs with Claude Code %s only from 2.1.339 on",
+    async (version, installs) => {
+      await publishLayer("1.0.0", pluginManifest, pluginFiles);
+      const home = await homeFor(`ada@${DOMAIN}`);
+
+      const session = await cloudSession(home, {
+        FAKE_CLAUDE_VERSION: version,
+      });
+
+      expect(linked(home, "skills/jot")).toBe(!installs);
+      expect(claudeCalls(home)).toEqual(
+        installs ? installCalls(session.installed("1.0.0")) : ["--version"],
+      );
+      if (!installs) {
+        expect(session.context).toContain(
+          `cloud-layers: Claude Code ${version} loads plugins installed during a session from 2.1.339 on, so the layer linked the skills and commands of its plugins, which bring no hooks or agents\n`,
+        );
+      }
+    },
+  );
+
+  test("links the plugins when the only claude CLI is in ~/.local/bin", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const localBin = join(home, ".local/bin");
+    await writeFakeClaude(localBin);
+
+    const session = await runHookIn(home, {
+      CLAUDE_CODE_REMOTE: "true",
+      PATH: `${localBin}${delimiter}${pathWithoutClaude()}`,
+      FAKE_CLAUDE_CALLS: join(home, "claude-calls"),
+    });
+
+    expect(claudeCalls(home)).toEqual([]);
+    expect(linked(home, "skills/jot")).toBe(true);
+    expect(session.context).toContain(
+      "cloud-layers: the claude CLI is not on PATH outside ~/.local/bin, so the layer linked the skills and commands of its plugins",
+    );
+  });
+
+  test("removes the links of an earlier fallback once the plugins install", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home, { FAKE_CLAUDE_VERSION: "2.1.338" });
+
+    const installed = await cloudSession(home);
+
+    expect(
+      ["skills/jot", "skills/todo", "commands/note.md"].map((entry) =>
+        linked(home, entry),
+      ),
+    ).toEqual([false, false, false]);
+    expect(installed.context).toContain("Plugins: 2");
+    expect(installed.reloadsSkills).toBe(true);
+  });
+
+  test("links the plugins of a release without the cloud-layer marketplace", async () => {
+    await publishLayer(
+      "1.0.0",
+      { plugins: pluginManifest.plugins },
+      pluginFiles,
+    );
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    const session = await cloudSession(home);
+
+    expect(claudeCalls(home)).toEqual([]);
+    expect(linked(home, "skills/todo")).toBe(true);
+    expect(session.context).toContain(
+      `cloud-layers: ${PACKAGE} 1.0.0 has no cloud-layer marketplace, so the layer linked`,
+    );
+  });
+
+  test("links the plugins of a release whose marketplace descriptor has another name", async () => {
+    await publishLayer("1.0.0", pluginManifest, {
+      ...pluginFiles,
+      ".claude-plugin/marketplace.json": JSON.stringify({
+        ...JSON.parse(marketplaceFile(["notes", "tasks"])),
+        name: "acme",
+      }),
+    });
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    const session = await cloudSession(home);
+
+    expect(claudeCalls(home)).toEqual([]);
+    expect(linked(home, "skills/todo")).toBe(true);
+    expect(session.context).toContain(
+      `cloud-layers: ${PACKAGE} 1.0.0 has no cloud-layer marketplace, so the layer linked`,
+    );
+  });
+
+  test.each([
+    ["the state folder is a file", "file"],
+    ["applied.json is a folder", "folder"],
+  ])(
+    "links the plugins when %s, so the hook cannot record what it installs",
+    async (_case, kind) => {
+      await publishLayer("1.0.0", pluginManifest, pluginFiles);
+      const home = await homeFor(`ada@${DOMAIN}`);
+      const state = join(home, ".local/state/cloud-layers");
+      if (kind === "file") {
+        // A file, since root writes into a read-only folder.
+        await mkdir(join(home, ".local/state"), { recursive: true });
+        await writeFile(state, "");
+      } else {
+        await mkdir(join(state, "applied.json"), { recursive: true });
+      }
+
+      const session = await cloudSession(home);
+
+      expect(claudeCalls(home)).toEqual([]);
+      expect(linked(home, "skills/jot")).toBe(true);
+      expect(session.context).toContain(
+        `cloud-layers: unable to write ${state}, where the hook records what it installs, so the layer linked`,
+      );
+    },
+  );
+
+  test("leaves a plugin enabled from another marketplace in place and installs the rest", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    const session = await cloudSession(home, {
+      FAKE_CLAUDE_PLUGINS: JSON.stringify([
+        { id: "notes@acme", enabled: true },
+        { id: "tasks@other", enabled: false },
+        { id: "tasks@cloud-layer", enabled: true },
+      ]),
+    });
+    const clash = `the plugin notes is enabled from the marketplace acme, so the layer's notes was not installed`;
+
+    expect(claudeCalls(home)).toEqual(
+      installCalls(session.installed("1.0.0"), ["tasks"]),
+    );
+    expect(linked(home, "skills/jot")).toBe(false);
+    expect(session.context).toContain(`cloud-layers: ${PACKAGE}: ${clash}\n`);
+    expect(session.applied()).toMatchObject({
+      skipped: [clash],
+      plugins: [
+        { name: "notes", result: "skipped", reason: clash },
+        { name: "tasks", result: "installed" },
+      ],
+    });
+  });
+
+  test("links the skills and commands of a plugin whose install fails", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    const session = await cloudSession(home, {
+      FAKE_CLAUDE_FAIL: "plugin install notes@",
+    });
+    const log = join(home, ".local/state/cloud-layers/claude-plugin.log");
+
+    expect(
+      ["skills/jot", "commands/note.md", "skills/todo"].map((entry) =>
+        linked(home, entry),
+      ),
+    ).toEqual([true, true, false]);
+    expect(session.context).toContain(
+      `cloud-layers: unable to install the plugin notes (see ${log}), so the layer linked its skills and commands, which bring no hooks or agents\n`,
+    );
+    expect(session.context).toContain("Plugins: 1\n");
+    expect(pluginRecords(session.applied())).toMatchObject([
+      { name: "notes", result: "linked" },
+      { name: "tasks", result: "installed" },
+    ]);
+  });
+
+  test.each([
+    [
+      "the CLI's version is unreadable",
+      { FAKE_CLAUDE_VERSION: "unknown" },
+      ["--version"],
+      "unable to read the claude CLI's version",
+    ],
+    [
+      "the plugin list is unreadable",
+      { FAKE_CLAUDE_PLUGINS: '{"plugins":[]}' },
+      ["--version", "plugin list --json"],
+      "unable to list the installed plugins",
+    ],
+    [
+      "the marketplace cannot be added",
+      { FAKE_CLAUDE_FAIL: "plugin marketplace add" },
+      ["--version", "plugin list --json", "plugin marketplace add"],
+      "unable to add the cloud-layer marketplace",
+    ],
+  ])(
+    "links every plugin when %s",
+    async (_case, environment, calls, reason) => {
+      await publishLayer("1.0.0", pluginManifest, pluginFiles);
+      const home = await homeFor(`ada@${DOMAIN}`);
+
+      const session = await cloudSession(home, environment);
+
+      expect(
+        claudeCalls(home).map((call) => call.replace(/ \/.*$/, "")),
+      ).toEqual(calls);
+      expect([linked(home, "skills/jot"), linked(home, "skills/todo")]).toEqual(
+        [true, true],
+      );
+      expect(session.context).toContain(`cloud-layers: ${reason} (see `);
+      expect(session.applied()).toMatchObject({ marketplace: null });
+    },
+  );
+
+  test("stops a hung install at the session start deadline and links what it could not install", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const started = Date.now();
+
+    const session = await cloudSession(home, {
+      FAKE_CLAUDE_HANG: "plugin install notes@",
+      CLOUD_ARTIFACTS_DEADLINE: String(Math.floor(started / 1000) + 5),
+    });
+
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect([linked(home, "skills/jot"), linked(home, "skills/todo")]).toEqual([
+      true,
+      true,
+    ]);
+    expect(session.context).toContain("unable to install the plugin notes");
+    expect(session.context).toContain("unable to install the plugin tasks");
+    expect(
+      readFileSync(
+        join(home, ".local/state/cloud-layers/claude-plugin.log"),
+        "utf8",
+      ),
+    ).toContain("Stopped at the session start deadline:");
+  });
+
+  test("reuses this machine's install on a later start of the same version", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const clash = {
+      FAKE_CLAUDE_PLUGINS: '[{"id":"notes@acme","enabled":true}]',
+    };
+    const first = await cloudSession(home, clash);
+    const calls = claudeCalls(home);
+
+    const second = await cloudSession(home, clash);
+
+    expect(claudeCalls(home)).toEqual(calls);
+    expect(second.context).toContain(
+      "the plugin notes is enabled from the marketplace acme",
+    );
+    expect(second.context).toContain("Plugins: 1\n");
+    expect(pluginRecords(second.applied())).toEqual(
+      pluginRecords(first.applied()),
+    );
+    expect(second.applied()["marketplace"]).toEqual(
+      first.applied()["marketplace"],
+    );
+  });
+
+  test("tries an install the CLI did not finish again at the next start", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const first = await cloudSession(home, {
+      FAKE_CLAUDE_FAIL: "plugin install notes@",
+    });
+
+    expect(pluginRecords(first.applied())).toMatchObject([
+      { name: "notes", result: "linked", pending: true },
+      { name: "tasks", result: "installed" },
+    ]);
+
+    const before = claudeCalls(home).length;
+    const second = await cloudSession(home);
+
+    expect(claudeCalls(home).slice(before)).toEqual(
+      installCalls(second.installed("1.0.0"), ["notes"]),
+    );
+    expect(linked(home, "skills/jot")).toBe(false);
+    expect(second.context).toContain("Plugins: 2\n");
+  });
+
+  test("uninstalls an install the CLI did not finish when the next version drops the plugin", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home, { FAKE_CLAUDE_FAIL: "plugin install notes@" });
+    await publishLayer("1.1.0", pluginLayer(["tasks"]), {
+      ...pluginFiles,
+      ".claude-plugin/marketplace.json": marketplaceFile(["tasks"]),
+    });
+    const before = claudeCalls(home).length;
+
+    const upgrade = await cloudSession(home);
+
+    expect(claudeCalls(home).slice(before)).toEqual([
+      ...installCalls(upgrade.installed("1.1.0"), ["tasks"]),
+      "plugin uninstall notes@cloud-layer --scope user --json",
+    ]);
+    expect(pluginRecords(upgrade.applied())).toMatchObject([
+      { name: "tasks", version: "1.1.0", result: "installed" },
+    ]);
+  });
+
+  test("uninstalls a plugin a new version drops, and names the plugins this session keeps at their earlier version", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home);
+    await publishLayer("1.1.0", pluginLayer(["notes"]), {
+      ...pluginFiles,
+      ".claude-plugin/marketplace.json": marketplaceFile(["notes"]),
+    });
+    const before = claudeCalls(home).length;
+
+    const upgrade = await cloudSession(home);
+
+    expect(claudeCalls(home).slice(before)).toEqual([
+      ...installCalls(upgrade.installed("1.1.0"), ["notes"]),
+      "plugin uninstall tasks@cloud-layer --scope user --json",
+    ]);
+    expect(upgrade.context).toContain(
+      "cloud-layers: the plugin tasks left the layer and was uninstalled. A session that loaded it keeps it until the next Claude Code start\n",
+    );
+    expect(upgrade.context).toContain(
+      "cloud-layers: plugins that changed with 1.1.0: notes. A session that loaded them keeps their earlier version until the next Claude Code start\n",
+    );
+    expect(upgrade.applied()).toMatchObject({
+      marketplace: { version: "1.1.0", directory: upgrade.installed("1.1.0") },
+      plugins: [{ name: "notes", version: "1.1.0", result: "installed" }],
+    });
+  });
+
+  test("uninstalls an earlier install of a plugin that another marketplace now provides", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home);
+    await publishLayer("1.1.0", pluginManifest, pluginFiles);
+    const before = claudeCalls(home).length;
+
+    const upgrade = await cloudSession(home, {
+      FAKE_CLAUDE_PLUGINS: JSON.stringify([
+        { id: "notes@acme", enabled: false, projectEnabled: true },
+      ]),
+    });
+
+    expect(claudeCalls(home).slice(before)).toEqual([
+      ...installCalls(upgrade.installed("1.1.0"), ["tasks"]),
+      "plugin uninstall notes@cloud-layer --scope user --json",
+    ]);
+    expect(upgrade.context).toContain(
+      "cloud-layers: uninstalled the earlier install of the plugin notes. A session that loaded it keeps it until the next Claude Code start\n",
+    );
+    expect(upgrade.context).toContain(
+      "cloud-layers: plugins that changed with 1.1.0: tasks.",
+    );
+    expect(pluginRecords(upgrade.applied())).toMatchObject([
+      { name: "notes", result: "skipped" },
+      { name: "tasks", version: "1.1.0", result: "installed" },
+    ]);
+  });
+
+  test("keeps a plugin it could not uninstall on record, and uninstalls it at the next start", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home);
+    await publishLayer("1.1.0", pluginLayer(["notes"]), {
+      ...pluginFiles,
+      ".claude-plugin/marketplace.json": marketplaceFile(["notes"]),
+    });
+    const uninstall = "plugin uninstall tasks@cloud-layer --scope user --json";
+
+    await cloudSession(home, { FAKE_CLAUDE_FAIL: "plugin uninstall" });
+    const failed = await cloudSession(home, {
+      FAKE_CLAUDE_FAIL: "plugin uninstall",
+    });
+
+    expect(failed.context).toContain(
+      "cloud-layers: unable to uninstall the plugin tasks, which this start did not install (see ",
+    );
+    expect(pluginRecords(failed.applied())).toEqual([
+      expect.objectContaining({
+        name: "notes",
+        version: "1.1.0",
+        result: "installed",
+      }),
+      expect.objectContaining({
+        name: "tasks",
+        version: "1.0.0",
+        result: "installed",
+        pending: true,
+      }),
+    ]);
+
+    const retried = await cloudSession(home);
+
+    expect(claudeCalls(home).filter((call) => call === uninstall)).toEqual([
+      uninstall,
+      uninstall,
+      uninstall,
+    ]);
+    expect(retried.context).toContain(
+      "cloud-layers: the plugin tasks left the layer and was uninstalled.",
+    );
+    expect(pluginRecords(retried.applied())).toMatchObject([
+      { name: "notes", result: "installed" },
+    ]);
+  });
+
+  test("calls no CLI for a layer without plugins", async () => {
+    await publishLayer("1.0.0", { marketplace: "cloud-layer" }, {});
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    await cloudSession(home);
+
+    expect(claudeCalls(home)).toEqual([]);
+  });
+
+  test.each([
+    [
+      "the layer drops its last plugin",
+      async () => {
+        await publishLayer("1.1.0", { marketplace: "cloud-layer" }, {});
+      },
+    ],
+    ["CLOUD_LAYERS turns off", async () => {}],
+    [
+      "the layer loses its release",
+      async () => {
+        releases.clear();
+      },
+    ],
+    [
+      "the account changes",
+      async (home: string) => {
+        await writeAccount(home, `grace@${DOMAIN}`);
+      },
+    ],
+  ])(
+    "removes the marketplace when %s",
+    async (change, apply: (home: string) => Promise<void>) => {
+      await publishLayer("1.0.0", pluginManifest, pluginFiles);
+      const home = await homeFor(`ada@${DOMAIN}`);
+      await cloudSession(home);
+      const before = claudeCalls(home).length;
+      await apply(home);
+
+      const session = await cloudSession(
+        home,
+        change === "CLOUD_LAYERS turns off" ? { CLOUD_LAYERS: "" } : {},
+      );
+
+      expect(claudeCalls(home).slice(before)).toEqual([removeCall]);
+      expect(session.context).toContain(
+        "cloud-layers: removed the cloud-layer marketplace and its plugins. A session that loaded them keeps them until the next Claude Code start\n",
+      );
+      expect(session.applied()).toMatchObject({
+        marketplace: null,
+        plugins: [],
+      });
+    },
+  );
+
+  test("keeps a marketplace it could not remove on record, and removes it at the next start", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const installed = await cloudSession(home);
+    const marketplace = installed.applied()["marketplace"];
+
+    const failed = await cloudSession(home, {
+      CLOUD_LAYERS: "",
+      FAKE_CLAUDE_FAIL: "plugin marketplace remove",
+    });
+
+    expect(failed.context).toContain(
+      "cloud-layers: unable to remove the cloud-layer marketplace (see ",
+    );
+    expect(failed.applied()).toMatchObject({
+      marketplace,
+      plugins: [{ name: "notes" }, { name: "tasks" }],
+    });
+
+    const retried = await cloudSession(home, { CLOUD_LAYERS: "" });
+
+    expect(claudeCalls(home).filter((call) => call === removeCall)).toEqual([
+      removeCall,
+      removeCall,
+    ]);
+    expect(retried.applied()).toMatchObject({
+      marketplace: null,
+      plugins: [],
+    });
+  });
+
+  test("keeps the earlier installs on record when a fallback cannot remove the marketplace", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home);
+    await publishLayer("1.1.0", pluginManifest, pluginFiles);
+
+    const fallback = await cloudSession(home, {
+      FAKE_CLAUDE_VERSION: "2.1.338",
+      FAKE_CLAUDE_FAIL: "plugin marketplace remove",
+    });
+
+    expect(fallback.context).toContain(
+      "cloud-layers: unable to remove the cloud-layer marketplace (see ",
+    );
+    expect(fallback.applied()).toMatchObject({
+      marketplace: { version: "1.0.0" },
+      plugins: [
+        { name: "notes", version: "1.1.0", result: "linked" },
+        { name: "tasks", version: "1.1.0", result: "linked" },
+        { name: "notes", version: "1.0.0", result: "installed" },
+        { name: "tasks", version: "1.0.0", result: "installed" },
+      ],
+    });
+  });
+
+  test("keeps the earlier installs on record while the CLI is missing, and uninstalls a dropped one once it returns", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home);
+    await publishLayer("1.1.0", pluginLayer(["notes"]), {
+      ...pluginFiles,
+      ".claude-plugin/marketplace.json": marketplaceFile(["notes"]),
+    });
+
+    const missing = await runHookIn(home, {
+      CLAUDE_CODE_REMOTE: "true",
+      PATH: pathWithoutClaude(),
+    });
+
+    expect(missing.context).toContain(
+      "cloud-layers: unable to remove the cloud-layer marketplace, since the claude CLI is neither on PATH",
+    );
+    expect(pluginRecords(missing.applied())).toMatchObject([
+      { name: "notes", version: "1.1.0", result: "linked" },
+      { name: "notes", version: "1.0.0", result: "installed" },
+      { name: "tasks", version: "1.0.0", result: "installed" },
+    ]);
+
+    const before = claudeCalls(home).length;
+    const returned = await cloudSession(home);
+
+    expect(claudeCalls(home).slice(before)).toContain(
+      "plugin uninstall tasks@cloud-layer --scope user --json",
+    );
+    expect(pluginRecords(returned.applied())).toMatchObject([
+      { name: "notes", version: "1.1.0", result: "installed" },
+    ]);
+  });
+
+  test("removes the marketplace from the profile that installed it", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home);
+    const profile = join(home, "work-profile");
+    await mkdir(profile);
+    await writeAccount(profile, `ada@${DOMAIN}`);
+    const profiles = join(home, "claude-profiles");
+    const before = claudeCalls(home).length;
+
+    const moved = await cloudSession(home, {
+      CLAUDE_CONFIG_DIR: profile,
+      FAKE_CLAUDE_PROFILES: profiles,
+    });
+
+    expect(claudeCalls(home).slice(before)).toEqual([
+      removeCall,
+      ...installCalls(moved.installed("1.0.0")),
+    ]);
+    expect(readFileSync(profiles, "utf8").split("\n")[0]).toBe(
+      join(home, ".claude"),
+    );
+    expect(moved.applied()).toMatchObject({
+      marketplace: { config_directory: profile },
+    });
+  });
+
+  test("removes another account's plugins at a later start when the first removal failed", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home);
+    await writeAccount(home, `grace@${DOMAIN}`);
+
+    const failed = await cloudSession(home, {
+      FAKE_CLAUDE_FAIL: "plugin marketplace remove",
+    });
+
+    expect(failed.applied()).toMatchObject({
+      email: `grace@${DOMAIN}`,
+      marketplace: { package: PACKAGE },
+    });
+
+    const offline = await cloudSession(home, {
+      CLOUD_ARTIFACTS_URL: "http://127.0.0.1:9/",
+    });
+
+    expect(offline.context).toContain(
+      "cloud-layers: removed the cloud-layer marketplace and its plugins.",
+    );
+    expect(offline.applied()).toMatchObject({
+      marketplace: null,
+      plugins: [],
+    });
+  });
+
+  test("links the plugins while the marketplace stays in another profile, and installs once it goes", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const first = await cloudSession(home);
+    const profile = join(home, "work-profile");
+    await mkdir(profile);
+    await writeAccount(profile, `ada@${DOMAIN}`);
+    const moved = { CLAUDE_CONFIG_DIR: profile };
+
+    const held = await cloudSession(home, {
+      ...moved,
+      FAKE_CLAUDE_FAIL: "plugin marketplace remove",
+    });
+
+    expect(held.context).toContain(
+      "cloud-layers: the cloud-layer marketplace is still in another profile, so the layer linked",
+    );
+    expect(linked(home, "skills/jot")).toBe(false);
+    expect(existsSync(join(profile, "skills/jot"))).toBe(true);
+    expect(held.applied()).toMatchObject({
+      marketplace: first.applied()["marketplace"],
+    });
+
+    const installed = await cloudSession(home, moved);
+
+    expect(installed.context).toContain("Plugins: 2\n");
+    expect(installed.applied()).toMatchObject({
+      marketplace: { config_directory: profile },
+    });
+  });
+
+  test("tries a failed uninstall again on a later start of the same version", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home, { FAKE_CLAUDE_FAIL: "plugin install tasks@" });
+    const clash = {
+      FAKE_CLAUDE_PLUGINS: '[{"id":"notes@acme","enabled":true}]',
+    };
+    const uninstall = "plugin uninstall notes@cloud-layer --scope user --json";
+
+    await cloudSession(home, {
+      ...clash,
+      FAKE_CLAUDE_FAIL: "plugin uninstall",
+    });
+    const retried = await cloudSession(home, clash);
+
+    expect(claudeCalls(home).filter((call) => call === uninstall)).toEqual([
+      uninstall,
+      uninstall,
+    ]);
+    expect(pluginRecords(retried.applied())).toMatchObject([
+      { name: "notes", result: "skipped" },
+      { name: "tasks", result: "installed" },
+    ]);
+  });
+
+  test("settles a marketplace add the deadline cut short at the next start", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    const stopped = await cloudSession(home, {
+      FAKE_CLAUDE_HANG: "plugin marketplace add",
+      CLOUD_ARTIFACTS_DEADLINE: String(Math.floor(Date.now() / 1000) + 5),
+    });
+
+    expect(stopped.context).toContain(
+      "cloud-layers: unable to add the cloud-layer marketplace (see ",
+    );
+    expect(stopped.applied()).toMatchObject({
+      marketplace: { version: "1.0.0", pending: true },
+    });
+
+    const settled = await cloudSession(home);
+
+    expect(settled.context).toContain("Plugins: 2\n");
+    expect(settled.applied()["marketplace"]).not.toHaveProperty("pending");
+  });
+
+  test("reinstalls this version's plugins after a removal that failed, and keeps the record the same size across failures", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await cloudSession(home, { FAKE_CLAUDE_FAIL: "plugin install notes@" });
+    const off = {
+      CLOUD_LAYERS: "",
+      FAKE_CLAUDE_FAIL: "plugin marketplace remove",
+    };
+
+    const once = await cloudSession(home, off);
+    const onceRecords = pluginRecords(once.applied());
+    const twice = await cloudSession(home, off);
+
+    expect(pluginRecords(twice.applied())).toEqual(onceRecords);
+    expect(onceRecords).toMatchObject([
+      { name: "notes", result: "linked", pending: true },
+      { name: "tasks", result: "installed", pending: true },
+    ]);
+
+    const before = claudeCalls(home).length;
+    const back = await cloudSession(home);
+
+    expect(claudeCalls(home).slice(before)).toEqual(
+      installCalls(back.installed("1.0.0")),
+    );
+    expect(back.context).toContain("Plugins: 2\n");
+  });
+
+  test("merges the layer's report into one SessionStart JSON while the CLI prints on stdout", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    const session = await cloudSession(
+      home,
+      { CLAUDE_PLUGIN_ROOT: join(import.meta.dir, "..") },
+      ["sh", "-c", sessionStartCommand("session-start.sh")],
+    );
+
+    expect(session.exitCode).toBe(0);
+    expect(session.context).toBe(
+      `cloud-layers: ${PACKAGE} 1.0.0 applied. Skills: 0. Commands: 0. Executables: 0. Plugins: 2`,
+    );
+    expect(claudeCalls(home)).toEqual(installCalls(session.installed("1.0.0")));
+  });
+});
+
+// The real CLI, in a profile of its own. It needs no login for these calls.
+const realClaude = Bun.which("claude");
+
+// The version from which the hook installs, as layer.sh's
+// plugin_install_minimum gives it.
+function installsWith(claude: string | null): boolean {
+  if (claude === null) {
+    return false;
+  }
+
+  const found = /^(\d+)\.(\d+)\.(\d+)/.exec(
+    Bun.spawnSync([claude, "--version"], { stdin: "ignore" }).stdout.toString(),
+  );
+
+  return (
+    found !== null &&
+    Bun.semver.order(found.slice(1, 4).join("."), "2.1.339") >= 0
+  );
+}
+
+function profileCli(home: string, ...args: string[]) {
+  const cli = Bun.spawnSync([realClaude ?? "claude", ...args], {
+    env: {
+      PATH: process.env["PATH"] ?? "",
+      HOME: home,
+      CLAUDE_CONFIG_DIR: join(home, "profile"),
+    },
+    stdin: "ignore",
+  });
+
+  return cli.stdout.toString();
+}
+
+describe.skipIf(!installsWith(realClaude))(
+  "layer.sh with the claude CLI",
+  () => {
+    test("installs the layer's plugins with their hooks and agents in a throwaway profile, and removes them with the layer", async () => {
+      await publishLayer("1.0.0", pluginManifest, pluginFiles);
+      const home = await homeFor(null);
+      await mkdir(join(home, "profile"));
+      await writeAccount(join(home, "profile"), `ada@${DOMAIN}`);
+      const environment = {
+        CLAUDE_CODE_REMOTE: "true",
+        CLAUDE_CONFIG_DIR: join(home, "profile"),
+        CLAUDE_PLUGIN_ROOT: join(import.meta.dir, ".."),
+        PATH: `${dirname(realClaude ?? "")}${delimiter}${process.env["PATH"] ?? ""}`,
+      };
+      const sessionStart = [
+        "sh",
+        "-c",
+        sessionStartCommand("session-start.sh"),
+      ];
+
+      const installed = await runHookIn(home, environment, sessionStart);
+      const listed: unknown = JSON.parse(
+        profileCli(home, "plugin", "list", "--json"),
+      );
+      const details = profileCli(
+        home,
+        "plugin",
+        "details",
+        "notes@cloud-layer",
+      );
+
+      expect(installed.context).toBe(
+        `cloud-layers: ${PACKAGE} 1.0.0 applied. Skills: 0. Commands: 0. Executables: 0. Plugins: 2`,
+      );
+      expect(listed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "notes@cloud-layer", enabled: true }),
+          expect.objectContaining({ id: "tasks@cloud-layer", enabled: true }),
+        ]),
+      );
+      expect(details).toContain("Agents (1)");
+      expect(details).toContain("Hooks (1)");
+      // Claude Code counts a plugin's commands with its skills.
+      expect(details).toContain("Skills (2)");
+
+      await publishLayer("1.1.0", pluginLayer(["notes"]), {
+        ...pluginFiles,
+        ".claude-plugin/marketplace.json": marketplaceFile(["notes"]),
+        "plugins/notes/skills/recap/SKILL.md":
+          "---\nname: recap\ndescription: Recap the notes\n---\nRecap them.\n",
+      });
+      const upgraded = await runHookIn(home, environment, sessionStart);
+      const kept: unknown = JSON.parse(
+        profileCli(home, "plugin", "list", "--json"),
+      );
+
+      expect(upgraded.context).toContain(
+        "cloud-layers: the plugin tasks left the layer and was uninstalled.",
+      );
+      expect(JSON.stringify(kept)).not.toContain("tasks@cloud-layer");
+      expect(
+        profileCli(home, "plugin", "details", "notes@cloud-layer"),
+      ).toContain("Skills (3)");
+
+      await publishLayer("1.2.0", { marketplace: "cloud-layer" }, {});
+      const removed = await runHookIn(home, environment, sessionStart);
+      const left: unknown = JSON.parse(
+        profileCli(home, "plugin", "list", "--json"),
+      );
+
+      expect(removed.context).toContain(
+        "cloud-layers: removed the cloud-layer marketplace and its plugins.",
+      );
+      expect(JSON.stringify(left)).not.toContain("@cloud-layer");
+      expect(
+        profileCli(home, "plugin", "marketplace", "list", "--json"),
+      ).not.toContain("cloud-layer");
+    }, 60_000);
+  },
+);
