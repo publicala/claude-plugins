@@ -391,6 +391,43 @@ describe.skipIf(!hasTimeout())("layer-boot.sh", () => {
     },
   );
 
+  test.each([
+    ["de_DE.UTF-8", "de_DE.UTF-8"],
+    ["unset", undefined],
+  ])(
+    "stops a boot script past its limit when timeout writes in the session's language, and keeps the script's LC_ALL %s",
+    async (expected, locale) => {
+      const layer = await layerHome();
+      const tools = join(layer.home, "tools");
+      await mkdir(tools);
+      // Writes its stop line in German unless LC_ALL is C, as GNU timeout
+      // does with its translations installed.
+      await writeFile(
+        join(tools, "timeout"),
+        `#!/bin/sh\nlog=$(mktemp)\n"${Bun.which("timeout") ?? "timeout"}" "$@" 2>"$log"\ncode=$?\nif [ "\${LC_ALL:-}" = C ]; then cat "$log" >&2; else sed 's/sending signal/Signal wird gesendet/' "$log" >&2; fi\nrm -f "$log"\nexit $code\n`,
+        { mode: 0o755 },
+      );
+      await installRelease(
+        layer,
+        "1.0.0",
+        'printf "%s" "${LC_ALL-unset}" > "$HOME/locale"\nsleep 30\n',
+      );
+      await recordApplied(layer, "1.0.0");
+
+      const boot = await runBoot(layer, {
+        CLOUD_LAYERS_BOOT_SECONDS: "1",
+        PATH: `${tools}:${process.env["PATH"] ?? ""}`,
+        ...(locale ? { LC_ALL: locale } : {}),
+      });
+
+      expect(boot.exitCode).toBe(2);
+      expect(bootRecord(layer, "1.0.0")).toMatchObject({
+        status: "timed-out",
+      });
+      expect(readFileSync(join(layer.home, "locale"), "utf8")).toBe(expected);
+    },
+  );
+
   test("stops a boot script that runs past its limit", async () => {
     const layer = await layerHome();
     await installRelease(

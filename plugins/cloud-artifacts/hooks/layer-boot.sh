@@ -128,12 +128,16 @@ case ":$PATH:" in
 esac
 
 # The script writes to its own log, so runner_file holds only what timeout
-# writes with --verbose.
+# writes with --verbose. timeout writes it in the C locale, since GNU
+# translates it, and the inner bash gives the script the session's LC_ALL
+# again ("x" marks a set value, empty means unset).
+script_locale=${LC_ALL+x$LC_ALL}
 boot_started=$(date +%s)
 # shellcheck disable=SC2016 # The inner bash expands its own arguments.
-(cd "$working_directory" && PATH="$boot_path" LAYER_DIR="$directory" LAYER_VERSION="$version" \
-  exec "$timeout_command" --verbose --kill-after=10 "$limit_seconds" \
-  "$bash_command" -c 'exec "$0" "$1" >"$2" 2>&1' "$bash_command" "$script" "$log_file") \
+(cd "$working_directory" && PATH="$boot_path" LAYER_DIR="$directory" LAYER_VERSION="$version" LC_ALL=C \
+  exec "$timeout_command" --verbose --kill-after=10 "$limit_seconds" "$bash_command" -c '
+    if [ -n "$3" ]; then export LC_ALL="${3#x}"; else unset LC_ALL; fi
+    exec "$0" "$1" >"$2" 2>&1' "$bash_command" "$script" "$log_file" "$script_locale") \
   </dev/null >"$runner_file" 2>&1
 exit_code=$?
 seconds=$(($(date +%s) - boot_started))
