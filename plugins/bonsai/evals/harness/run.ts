@@ -63,7 +63,7 @@ const environment = Object.fromEntries(
 );
 
 const claudeHome =
-  process.env["CLAUDE_CONFIG_DIR"] ?? join(homedir(), ".claude");
+  process.env["CLAUDE_CONFIG_DIR"] || join(homedir(), ".claude");
 const codexHome = process.env["CODEX_HOME"] ?? join(homedir(), ".codex");
 
 let totalCostUsd = 0;
