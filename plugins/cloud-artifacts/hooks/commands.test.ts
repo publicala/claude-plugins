@@ -83,7 +83,7 @@ describe("deadline_within", () => {
     expect(Number(run.stdout) - start).toBeLessThanOrEqual(expectedIn + 1);
   });
 
-  test.each(["", "soon", "-5"])(
+  test.each(["", "soon", "-5", "0008"])(
     "takes the budget when CLOUD_ARTIFACTS_DEADLINE is %j",
     async (deadline) => {
       const start = now();

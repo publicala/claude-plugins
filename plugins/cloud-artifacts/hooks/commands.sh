@@ -9,8 +9,9 @@
 deadline_within() {
   deadline_candidate=$(($(date +%s) + $1))
 
+  # Shell arithmetic reads a leading 0 as octal, and epoch seconds have none.
   case "${CLOUD_ARTIFACTS_DEADLINE:-}" in
-    '' | *[!0-9]*) ;;
+    '' | 0* | *[!0-9]*) ;;
     *) [ "$CLOUD_ARTIFACTS_DEADLINE" -ge "$deadline_candidate" ] || deadline_candidate=$CLOUD_ARTIFACTS_DEADLINE ;;
   esac
 
