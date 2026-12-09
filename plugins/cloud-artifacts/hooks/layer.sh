@@ -60,13 +60,12 @@ skip() {
   report "$package: $*"
 }
 
-# Reads the email of the Claude account the session runs as.
+# Reads the email of the Claude account the session runs as. A profile
+# CLAUDE_CONFIG_DIR selects keeps its own account file, even a missing one.
 account_email() {
-  for config in "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/.claude.json}" "$HOME/.claude.json"; do
-    [ -n "$config" ] && [ -f "$config" ] || continue
-    jq -r '.oauthAccount.emailAddress // empty' "$config" 2>/dev/null | tr '[:upper:]' '[:lower:]'
-    return 0
-  done
+  account_file="${CLAUDE_CONFIG_DIR-$HOME}/.claude.json"
+  [ -f "$account_file" ] || return 0
+  jq -r '.oauthAccount.emailAddress // empty' "$account_file" 2>/dev/null | tr '[:upper:]' '[:lower:]'
 }
 
 is_package_path() {

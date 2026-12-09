@@ -993,6 +993,21 @@ describe("layer.sh", () => {
     expect(existsSync(join(home, ".claude"))).toBe(false);
   });
 
+  test("reads the account only from the profile CLAUDE_CONFIG_DIR selects", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    const config = await temporaryDirectory();
+
+    const session = await runHookIn(home, { CLAUDE_CONFIG_DIR: config });
+
+    expect(session.context).toBe(
+      "cloud-layers: the Claude account's email is not in .claude.json, so no layer was applied\n",
+    );
+    expect(requests).toEqual([]);
+    expect(existsSync(join(config, "skills"))).toBe(false);
+    expect(existsSync(join(home, ".claude"))).toBe(false);
+  });
+
   test("reports an account it cannot name a layer for", async () => {
     const withoutEmail = await runHookIn(await homeFor(null));
     const dotted = await runHookIn(
