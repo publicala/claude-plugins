@@ -98,6 +98,8 @@ Claude Code reads `${CLAUDE_SKILL_DIR}` in a linked skill as the link's path, an
 
 When the account changes, the hook removes all previous layer entries before it contacts the store. A new version for the same account removes entries it drops. The hook leaves files from other sources in place and reports conflicts.
 
+When the hook can't write the link or the expanded copy of an entry the new version declares, it reports that, and cleanup leaves the earlier version's entry.
+
 If you turn layers off or remove the store URL after the hook records a layer run, the hook removes its entries and records why.
 
 A 404 from the package's `latest` lookup means the account has no published layer. The hook reports this in the session, removes the layer's entries, and blocks fallback until a successful lookup finds a release. For other store failures, including a missing release archive, it uses the newest eligible cached release with a valid manifest and reports the failure and the fallback on one line.

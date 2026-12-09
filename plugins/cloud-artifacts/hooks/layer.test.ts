@@ -272,6 +272,17 @@ const fullFiles: Files = {
   "CLAUDE.md": "Answer Acme Books questions in Spanish.\n",
 };
 
+// A command of the plugin tools that the plugin tools/commands/team also holds.
+const teamCommand = "tools/commands/team/commands/run.md";
+
+// A skill whose SKILL.md the hook copies to fill in its directory.
+function expandedSkill(name: string): Files {
+  return {
+    [`repos/tools/.claude/skills/${name}/SKILL.md`]:
+      "---\nname: alpha\n---\nRead ${CLAUDE_SKILL_DIR}/notes.md.\n",
+  };
+}
+
 async function homeFor(email: string | null): Promise<string> {
   const home = await temporaryDirectory();
 
@@ -690,6 +701,122 @@ describe("layer.sh", () => {
         lstatSync(join(second.home, ".claude/skills", skill)).isSymbolicLink(),
       ).toBe(true);
     }
+  });
+
+  test("keeps an earlier entry when the new version cannot link it", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const first = await runHook();
+    const skills = join(first.home, ".claude/skills");
+    const earlierAlpha = readlinkSync(join(skills, "alpha"));
+    const earlierNote = readlinkSync(
+      join(first.home, ".claude/commands/note.md"),
+    );
+    await publishLayer("2.0.0", fullManifest, fullFiles);
+    // A file where the expanded copies go makes every expansion fail.
+    await writeFile(
+      join(first.home, ".local/share/cloud-layers/.expanded", PACKAGE, "2.0.0"),
+      "",
+    );
+
+    const upgrade = await runHookIn(first.home);
+
+    expect(readlinkSync(join(skills, "alpha"))).toBe(earlierAlpha);
+    expect(readlinkSync(join(first.home, ".claude/commands/note.md"))).toBe(
+      earlierNote,
+    );
+    expect(readlinkSync(join(skills, "beta"))).toBe(
+      join(upgrade.installed("2.0.0"), "repos/tools/.claude/skills/beta"),
+    );
+    expect(upgrade.applied()).toMatchObject({
+      status: "applied",
+      version: "2.0.0",
+      skills: ["beta"],
+      commands: [],
+      skipped: [
+        "unable to link the skill alpha, so its earlier version stays",
+        "unable to link the skill jot, so its earlier version stays",
+        "unable to link the command note.md, so its earlier version stays",
+      ],
+    });
+  });
+
+  test("removes a dropped command that links the same file as a kept one", async () => {
+    await publishLayer(
+      "1.0.0",
+      { plugins: [{ path: "tools" }, { path: "tools/commands/team" }] },
+      { [teamCommand]: "Run the team task.\n" },
+    );
+    const first = await runHook();
+    const commands = join(first.home, ".claude/commands");
+    const earlier = readlinkSync(join(commands, "team/commands/run.md"));
+    expect(readlinkSync(join(commands, "run.md"))).toBe(earlier);
+    await publishLayer(
+      "2.0.0",
+      { plugins: [{ path: "tools" }] },
+      { [teamCommand]: "Read ${CLAUDE_PLUGIN_ROOT}/notes.md.\n" },
+    );
+    const expanded = join(first.home, ".local/share/cloud-layers/.expanded");
+    await mkdir(join(expanded, PACKAGE), { recursive: true });
+    await writeFile(join(expanded, PACKAGE, "2.0.0"), "");
+
+    await runHookIn(first.home);
+
+    expect({
+      kept: readlinkSync(join(commands, "team/commands/run.md")),
+      dropped: existsSync(join(commands, "run.md")),
+    }).toEqual({ kept: earlier, dropped: false });
+  });
+
+  test("keeps an earlier entry renamed only in case when the new version cannot link it", async () => {
+    const manifest = { skills: ["repos/tools/.claude/skills"] };
+    await publishLayer("1.0.0", manifest, expandedSkill("Alpha"));
+    const first = await runHook();
+    const skills = join(first.home, ".claude/skills");
+    const earlier = readlinkSync(join(skills, "Alpha"));
+    const caseInsensitive = existsSync(join(skills, "ALPHA"));
+    await publishLayer("2.0.0", manifest, expandedSkill("alpha"));
+    await writeFile(
+      join(first.home, ".local/share/cloud-layers/.expanded", PACKAGE, "2.0.0"),
+      "",
+    );
+
+    const upgrade = await runHookIn(first.home);
+
+    expect({
+      earlierLink: existsSync(join(skills, "Alpha"))
+        ? readlinkSync(join(skills, "Alpha"))
+        : null,
+      skipped: upgrade.applied()["skipped"],
+    }).toEqual(
+      caseInsensitive
+        ? {
+            earlierLink: earlier,
+            skipped: [
+              "unable to link the skill alpha, so its earlier version stays",
+            ],
+          }
+        : { earlierLink: null, skipped: ["unable to link the skill alpha"] },
+    );
+  });
+
+  test("reports a link it cannot write without claiming an earlier version", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await mkdir(join(home, ".claude"));
+    await writeFile(join(home, ".claude/skills"), "");
+
+    const session = await runHookIn(home);
+
+    expect(session.applied()).toMatchObject({
+      status: "applied",
+      skills: [],
+      commands: ["note.md"],
+      skipped: [
+        "unable to link the skill alpha",
+        "unable to link the skill beta",
+        "unable to link the skill jot",
+      ],
+    });
   });
 
   test("an upgrade removes what the new version dropped", async () => {

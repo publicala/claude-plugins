@@ -37,6 +37,8 @@ trap 'rm -rf "$work"' EXIT
 : >"$work/report"
 : >"$work/skills"
 : >"$work/commands"
+: >"$work/skills-kept"
+: >"$work/commands-kept"
 : >"$work/bin"
 : >"$work/skipped"
 : >"$work/context"
@@ -59,6 +61,23 @@ report() {
 skip() {
   printf '%s\n' "$*" >>"$work/skipped"
   report "$package: $*"
+}
+
+# Cleanup keeps the earlier link of an entry the release declares but could
+# not link. On macOS a failed ln -sfn has already removed it.
+keep_earlier() {
+  if is_layer_link "$3"; then
+    kept_link "$2" "$3" >>"$work/$1s-kept"
+    skip "unable to link the $1 $2, so its earlier version stays"
+  else
+    skip "unable to link the $1 $2"
+  fi
+}
+
+# Names a link by its name in lowercase, since a case-insensitive disk finds
+# it under a name in another case, and by its target.
+kept_link() {
+  printf '%s\t%s\n' "$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')" "$(readlink "$2")"
 }
 
 # Reads the email of the Claude account the session runs as. A profile
@@ -170,15 +189,21 @@ link_entry() (
   if grep -Fq -e '${CLAUDE_SKILL_DIR}' -e '${CLAUDE_PLUGIN_ROOT}' "$markdown"; then
     copy="$layers_root/.expanded/$package/$version/${kind}s/$name"
     if [ "$kind" = skill ]; then
-      link_skill_resources "$source" "$copy" || return 1
-      expand_paths "$markdown" "$copy/SKILL.md" "$skill_directory" "$plugin_root" || return 1
+      link_skill_resources "$source" "$copy" &&
+        expand_paths "$markdown" "$copy/SKILL.md" "$skill_directory" "$plugin_root"
     else
-      expand_paths "$markdown" "$copy" "$skill_directory" "$plugin_root" || return 1
-    fi
+      expand_paths "$markdown" "$copy" "$skill_directory" "$plugin_root"
+    fi || {
+      keep_earlier "$kind" "$name" "$target"
+      return 1
+    }
     source=$copy
   fi
 
-  mkdir -p "${target%/*}" && ln -sfn "$source" "$target" || return 1
+  if ! { mkdir -p "${target%/*}" && ln -sfn "$source" "$target"; }; then
+    keep_earlier "$kind" "$name" "$target"
+    return 1
+  fi
   printf '%s\n' "$name" >>"$list"
   touch "$work/skills-changed"
 )
@@ -309,20 +334,21 @@ write_executable() (
 
 remove_dropped_links() (
   directory=$1
-  list=$2
+  kind=$2
 
   while IFS= read -r link; do
     is_layer_link "$link" || continue
-    grep -Fqx -- "${link#"$directory/"}" "$list" && continue
+    grep -Fqx -- "${link#"$directory/"}" "$work/${kind}s" && continue
+    grep -Fqx -- "$(kept_link "${link#"$directory/"}" "$link")" "$work/${kind}s-kept" && continue
     rm -f "$link" && touch "$work/skills-changed"
   done
 )
 
 remove_dropped() {
   printf '%s\n' "$skills_directory"/* "$skills_directory"/.[!.]* "$skills_directory"/..?* |
-    remove_dropped_links "$skills_directory" "$work/skills"
+    remove_dropped_links "$skills_directory" skill
   if [ -d "$commands_directory" ]; then
-    find -H "$commands_directory" -type l | remove_dropped_links "$commands_directory" "$work/commands"
+    find -H "$commands_directory" -type l | remove_dropped_links "$commands_directory" command
   fi
 
   for file in "$bin_directory"/*; do
