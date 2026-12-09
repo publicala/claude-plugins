@@ -67,7 +67,7 @@ A shared cloud environment gives every member the same setup. A layer adds one p
 
 Set `CLOUD_LAYERS=1` and `CLOUD_LAYERS_DOMAIN=acme-books.example` on the environment. After installing shared packages, the SessionStart hook reads the Claude account's email from the profile's `.claude.json` (in `CLAUDE_CONFIG_DIR` when it's set, `~/.claude.json` otherwise) and uses its local part to look up `env-layer-{id}`. For `ada@acme-books.example`, that's `env-layer-ada`.
 
-The hook requires an exact email domain match and a local part made of lowercase letters, digits and hyphens. When the domain is missing or the account belongs to a different domain, the hook clears any previous layer entries and records why it skipped the layer.
+The hook lowercases the email and `CLOUD_LAYERS_DOMAIN` before it compares them. It requires an exact domain match and a local part made of lowercase letters, digits and hyphens that doesn't start with a hyphen. When the domain is missing or the account belongs to a different domain, the hook clears any previous layer entries and records why it skipped the layer.
 
 The package holds a `manifest.json` at its top. All paths must resolve inside the package.
 
