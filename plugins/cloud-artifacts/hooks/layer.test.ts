@@ -1035,6 +1035,62 @@ describe("layer.sh", () => {
     });
   });
 
+  test.each([
+    {
+      failure: "curl explains an error over several lines",
+      output: [
+        "printf 'curl: (60) SSL certificate problem: unable to get local issuer certificate\\nMore details here: https://curl.se/docs/sslcerts.html\\n\\ncurl failed to verify the legitimacy of the server.\\n' >&2",
+      ],
+      diagnostic:
+        "curl: (60) SSL certificate problem: unable to get local issuer certificate",
+    },
+    {
+      failure: "the response stops after part of its body",
+      output: [
+        'printf \'{\\n  "package": "env-layer-ada",\\n\'',
+        "printf 'curl: (18) transfer closed with outstanding read data remaining\\n' >&2",
+      ],
+      diagnostic:
+        "curl: (18) transfer closed with outstanding read data remaining",
+    },
+    {
+      failure: "the response stops inside a multibyte character",
+      output: [
+        'printf \'{\\n  "name": "Se\\303\'',
+        "printf 'curl: (18) transfer closed with outstanding read data remaining\\n' >&2",
+      ],
+      diagnostic:
+        "curl: (18) transfer closed with outstanding read data remaining",
+    },
+  ])(
+    "keeps the fallback report on one line when $failure",
+    async ({ output, diagnostic }) => {
+      await publishLayer("1.0.0", fullManifest, fullFiles);
+      const first = await runHook();
+      const tools = await temporaryDirectory();
+      await writeFile(
+        join(tools, "curl"),
+        ["#!/bin/sh", ...output, "printf '\\n000'", "exit 60", ""].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const offline = await runHookIn(first.home, {
+        PATH: `${tools}:${process.env["PATH"] ?? ""}`,
+        LC_ALL: "en_US.UTF-8",
+      });
+      const [report] = offline.context.split("\n");
+
+      expect(report).toBe(
+        `cloud-layers: env-layer-ada: unable to read the latest release from the store: ${diagnostic}, so the hook applied the installed version 1.0.0`,
+      );
+      expect(offline.applied()).toMatchObject({
+        status: "applied",
+        version: "1.0.0",
+        report: [report],
+      });
+    },
+  );
+
   test("uses the cached layer when the release archive returns 404", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
