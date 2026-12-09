@@ -39,6 +39,7 @@ trap 'rm -rf "$work"' EXIT
 : >"$work/commands"
 : >"$work/bin"
 : >"$work/skipped"
+: >"$work/context"
 
 email=''
 id=''
@@ -594,7 +595,7 @@ record_state() {
     --arg boot "$boot_script" --arg session_id "${CLOUD_LAYERS_SESSION_ID:-}" \
     --arg started_at "${CLOUD_LAYERS_SESSION_STARTED_AT:-}" \
     --arg applied_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    --arg claude_md "$(cat "$work/context" 2>/dev/null)" \
+    --rawfile claude_md "$work/context" \
     --rawfile skills "$work/skills" --rawfile commands "$work/commands" \
     --rawfile bin "$work/bin" --rawfile skipped "$work/skipped" --rawfile report "$work/report" \
     'def lines: split("\n") | map(select(. != ""));

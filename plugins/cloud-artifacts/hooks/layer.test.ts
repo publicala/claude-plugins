@@ -634,6 +634,28 @@ describe("layer.sh", () => {
     });
   });
 
+  test("records the run when CLAUDE.md is too large for a command argument", async () => {
+    // Past Linux's 128 KiB limit for one argument and macOS's 1 MiB for all of them.
+    const instructions = "Answer Acme Books questions in Spanish.\n".repeat(
+      60_000,
+    );
+    await publishLayer("1.0.0", fullManifest, {
+      ...fullFiles,
+      "CLAUDE.md": instructions,
+    });
+
+    const session = await runHook();
+
+    expect(session.context).toEndWith(instructions);
+    expect(session.applied()).toMatchObject({
+      status: "applied",
+      version: "1.0.0",
+    });
+    expect(session.applied()["claude_md_characters"]).toBeGreaterThan(
+      instructions.length,
+    );
+  });
+
   test("an upgrade removes what the new version dropped", async () => {
     await publishLayer("1.0.0", fullManifest, fullFiles);
     const first = await runHook();
