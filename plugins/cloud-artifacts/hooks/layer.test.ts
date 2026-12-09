@@ -1249,6 +1249,21 @@ describe("layer.sh", () => {
     expect(existsSync(join(home, ".claude"))).toBe(false);
   });
 
+  test("reads an empty CLAUDE_CONFIG_DIR as the home profile, as Claude Code does", async () => {
+    await publishLayer("1.0.0", fullManifest, fullFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+
+    const session = await runHookIn(home, { CLAUDE_CONFIG_DIR: "" });
+
+    expect(session.applied()).toMatchObject({ status: "applied", id: "ada" });
+    expect(lstatSync(join(home, ".claude/skills/alpha")).isSymbolicLink()).toBe(
+      true,
+    );
+    expect(
+      lstatSync(join(home, ".claude/commands/note.md")).isSymbolicLink(),
+    ).toBe(true);
+  });
+
   test("reports an account it cannot name a layer for", async () => {
     const withoutEmail = await runHookIn(await homeFor(null));
     const dotted = await runHookIn(

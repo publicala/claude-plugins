@@ -27,7 +27,7 @@ store_token="${CLOUD_ARTIFACTS_TOKEN:-network-secret}"
 store_url="${CLOUD_ARTIFACTS_URL%/}"
 layers_root="${CLOUD_LAYERS_HOME:-$HOME/.local/share/cloud-layers}"
 layers_root=${layers_root%/}
-config_directory="${CLAUDE_CONFIG_DIR-$HOME/.claude}"
+config_directory="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 skills_directory="$config_directory/skills"
 commands_directory="$config_directory/commands"
 bin_directory="$HOME/.local/bin"
@@ -83,7 +83,7 @@ kept_link() {
 # Reads the email of the Claude account the session runs as. A profile
 # CLAUDE_CONFIG_DIR selects keeps its own account file, even a missing one.
 account_email() {
-  account_file="${CLAUDE_CONFIG_DIR-$HOME}/.claude.json"
+  account_file="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
   [ -f "$account_file" ] || return 0
   jq -r '.oauthAccount.emailAddress // empty' "$account_file" 2>/dev/null | tr '[:upper:]' '[:lower:]'
 }
@@ -547,11 +547,6 @@ no_layer() {
 main() {
   if ! command -v jq >/dev/null 2>&1; then
     report "jq is required, so no layer was applied"
-    return 0
-  fi
-
-  if [ -z "$config_directory" ]; then
-    report "CLAUDE_CONFIG_DIR is empty, so no layer was applied"
     return 0
   fi
 

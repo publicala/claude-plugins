@@ -270,6 +270,34 @@ describe("install.sh", () => {
     ).toBe(true);
   });
 
+  test("links the skill into the profile CLAUDE_CONFIG_DIR selects", async () => {
+    await publishSkill("tool", "1.0.0");
+    const config = await temporaryDirectory();
+
+    const run = await runHook({
+      CLOUD_ARTIFACTS_PACKAGES: "tool",
+      CLAUDE_CONFIG_DIR: config,
+    });
+
+    expect(readlinkSync(join(config, "skills/tool"))).toBe(
+      run.installed("tool", "1.0.0"),
+    );
+    expect(existsSync(join(run.home, ".claude"))).toBe(false);
+  });
+
+  test("links the skill under ~/.claude when CLAUDE_CONFIG_DIR is empty, as Claude Code does", async () => {
+    await publishSkill("tool", "1.0.0");
+
+    const run = await runHook({
+      CLOUD_ARTIFACTS_PACKAGES: "tool",
+      CLAUDE_CONFIG_DIR: "",
+    });
+
+    expect(readlinkSync(join(run.home, ".claude/skills/tool"))).toBe(
+      run.installed("tool", "1.0.0"),
+    );
+  });
+
   test("sends the network-secret placeholder when no token is set", async () => {
     await publishSkill("tool", "1.0.0");
 
