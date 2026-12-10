@@ -1,9 +1,9 @@
 #!/bin/sh
 # Applies the session owner's layer from the artifact store: the package
 # env-layer-<id>, where <id> is the local part of the Claude account's email.
-# Links its skills, commands and executables, and hands its CLAUDE.md to
-# Claude. Records what it applied in applied.json, and always exits 0 so a
-# store outage never blocks a session.
+# Installs its plugins in a cloud session, links its skills, commands and
+# executables, and hands its CLAUDE.md to Claude. Records what it applied in
+# applied.json, and always exits 0 so a store outage never blocks a session.
 
 state_directory="${CLOUD_LAYERS_STATE:-$HOME/.local/state/cloud-layers}"
 state_file="$state_directory/applied.json"
@@ -33,6 +33,15 @@ config_directory="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 skills_directory="$config_directory/skills"
 commands_directory="$config_directory/commands"
 bin_directory="$HOME/.local/bin"
+# The package's marketplace, which the build names. The hook removes it by
+# this name, so a manifest never chooses which marketplace goes.
+marketplace_name=cloud-layer
+# Claude Code loads a plugin installed during a session from this version on.
+plugin_install_minimum=2.1.339
+claude_missing="the claude CLI is neither on PATH outside ~/.local/bin nor the native installer's ~/.local/bin/claude"
+command_log="$state_directory/claude-plugin.log"
+# session-start.sh sets an earlier deadline.
+command_deadline=$(deadline_within 170)
 
 work=$(mktemp -d) || exit 0
 trap 'rm -rf "$work"' EXIT
@@ -44,6 +53,8 @@ trap 'rm -rf "$work"' EXIT
 : >"$work/bin"
 : >"$work/skipped"
 : >"$work/context"
+: >"$work/plugins"
+: >"$work/previous-plugins"
 
 email=''
 id=''
@@ -52,6 +63,10 @@ version=''
 destination=''
 boot_script=''
 fallback_problem=''
+claude_command=''
+claude_profile=$config_directory
+marketplace_added=false
+marketplace_record=null
 status=failed
 newline='
 '
@@ -305,6 +320,425 @@ link_plugin() (
   done
 )
 
+# Reads what earlier runs installed, so this run can reuse, upgrade or
+# remove it. A run that never reaches the plugins keeps the record as is.
+read_previous_plugins() {
+  [ -f "$state_file" ] || return 0
+
+  jq -c '.plugins[]? | objects' "$state_file" >"$work/previous-plugins" 2>/dev/null ||
+    : >"$work/previous-plugins"
+  cp "$work/previous-plugins" "$work/plugins"
+  marketplace_record=$(jq -c --arg name "$marketplace_name" \
+    '.marketplace | objects | select(.name == $name)' "$state_file" 2>/dev/null)
+
+  if [ -n "$marketplace_record" ]; then
+    marketplace_added=true
+  else
+    marketplace_record=null
+  fi
+}
+
+# One log per run that calls the CLI. The report names it and never quotes it.
+start_command_log() {
+  [ -z "${command_log_started:-}" ] || return 0
+  command_log_started=true
+  { mkdir -p "$state_directory" && : >"$command_log"; } 2>/dev/null || command_log=/dev/null
+}
+
+# The native installer links ~/.local/bin/claude to a file under
+# ~/.local/share/claude/versions. A layer's executables are files, so this
+# link is the one entry of ~/.local/bin the hook runs.
+native_claude() {
+  [ -L "$HOME/.local/bin/claude" ] || return 1
+  native_target=$(realpath "$HOME/.local/bin/claude" 2>/dev/null) || return 1
+  native_versions=$(realpath "$HOME/.local/share/claude/versions" 2>/dev/null) || return 1
+
+  case "$native_target" in
+    "$native_versions"/*) [ -f "$native_target" ] && [ -x "$native_target" ] && printf '%s\n' "$native_target" ;;
+    *) return 1 ;;
+  esac
+}
+
+find_claude() {
+  [ -z "$claude_command" ] || return 0
+  claude_command=$(resolve_command claude) || claude_command=$(native_claude)
+}
+
+claude_version() {
+  : >"$work/claude-version"
+  run_claude "$work/claude-version" --version || return 1
+  sed -n '1s/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' "$work/claude-version" | grep .
+}
+
+# Whether the version $1 is at least $2, both major.minor.patch.
+is_version_at_least() {
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | sed -n 1p)" = "$2" ]
+}
+
+# Runs the CLI with its output in $1, in the profile claude_profile names.
+run_claude() {
+  claude_output=$1
+  shift
+
+  if [ "$claude_profile" = "$config_directory" ]; then
+    run_until_deadline "$claude_output" "$claude_command" "$@"
+  else
+    run_until_deadline "$claude_output" /usr/bin/env CLAUDE_CONFIG_DIR="$claude_profile" "$claude_command" "$@"
+  fi
+}
+
+# The failureCode of the result line a --json call printed last.
+cli_failure_code() {
+  tail -n 1 "$work/cli-result" | jq -r '.failureCode? // empty' 2>/dev/null
+}
+
+# Runs a --json call of the CLI and keeps its result line for cli_failure_code.
+run_claude_json() {
+  : >"$work/cli-result"
+  run_claude "$work/cli-result" "$@" --json
+  cli_status=$?
+  cat "$work/cli-result" >>"$command_log" 2>/dev/null
+  return "$cli_status"
+}
+
+# Lists the IDs of plugins enabled from another marketplace. Claude Code
+# keeps the hooks of one plugin per name, so the layer leaves such a name be.
+list_plugins_enabled_elsewhere() {
+  : >"$work/installed-plugins.json"
+  run_claude "$work/installed-plugins.json" plugin list --json &&
+    jq -r --arg marketplace "$marketplace_name" '
+      if type == "array" then .[] else error("expected a list of plugins") end
+      | objects | select(.enabled == true or .projectEnabled == true)
+      | .id | strings | select(endswith("@" + $marketplace) | not)
+    ' "$work/installed-plugins.json" >"$work/enabled-elsewhere" 2>>"$command_log"
+}
+
+# Records one plugin's outcome for applied.json. A reason is the line the run
+# reported, which a later start on this machine reports again. A pending
+# plugin is one the profile may still hold after a CLI call that failed, so
+# a later start installs or uninstalls it again.
+record_plugin() {
+  jq -nc --arg name "$1" --arg result "$2" --arg reason "${3:-}" --argjson pending "${4:-false}" \
+    --arg id "$1@$marketplace_name" --arg version "$version" \
+    '{name: $name, id: $id, version: $version, result: $result}
+     + if $reason == "" then {} else {reason: $reason} end
+     + if $pending then {pending: true} else {} end' >>"$work/plugins"
+}
+
+# The earlier records a later start must settle, one per plugin, an install
+# first.
+earlier_installs() {
+  jq -cs 'map(select(.result == "installed" or .pending == true)) | group_by(.name)
+    | map((map(select(.result == "installed")) + .)[0]) | .[]' "$work/previous-plugins"
+}
+
+installed_plugin_count() {
+  jq -s 'map(select(.result == "installed" and .pending != true)) | length' "$work/plugins"
+}
+
+link_plugin_folder() {
+  link_plugin "$destination/$2"
+  record_plugin "$1" linked "$3" "${4:-false}"
+}
+
+# Links every plugin's skills and commands, which is all a session gets of
+# a plugin it cannot install.
+link_plugin_folders() {
+  while IFS= read -r name && IFS= read -r path; do
+    link_plugin_folder "$name" "$path" "$1"
+  done <"$work/plugin-folders"
+}
+
+# Links the plugins and removes what earlier runs installed.
+link_plugins() {
+  link_plugin_folders "$1"
+  remove_marketplace
+}
+
+fall_back_to_links() {
+  linked="$1, so the layer linked the skills and commands of its plugins, which bring no hooks or agents"
+  link_plugins "$linked"
+  report "$linked"
+}
+
+# Keeps what a failed removal leaves on record, marked pending, so the next
+# start settles it before it reuses anything. Each record appears once.
+keep_unremoved() {
+  marketplace_record=$(printf '%s' "$marketplace_record" | jq -c '.pending = true')
+  {
+    jq -c 'select(.result != "installed")' "$work/plugins" &&
+      earlier_installs | jq -c '.pending = true'
+  } | jq -cs 'reduce .[] as $record ([]; if any(.[]; . == $record) then . else . + [$record] end) | .[]' \
+    >"$work/plugins-kept" && mv "$work/plugins-kept" "$work/plugins"
+}
+
+# Removes the layer's marketplace and the plugins installed from it, in the
+# profile that installed them. A session that loaded them keeps them until
+# Claude Code starts again.
+remove_marketplace() {
+  [ "$marketplace_added" = true ] || return 0
+
+  if ! find_claude; then
+    report "unable to remove the $marketplace_name marketplace, since $claude_missing"
+    keep_unremoved
+    return 0
+  fi
+
+  start_command_log
+  claude_profile=$(printf '%s' "$marketplace_record" | jq -r '.config_directory | strings')
+  [ -n "$claude_profile" ] || claude_profile=$config_directory
+  run_claude_json plugin marketplace remove "$marketplace_name" --scope user
+  removal_status=$?
+  claude_profile=$config_directory
+
+  if [ "$removal_status" -ne 0 ] && [ "$(cli_failure_code)" != not_configured ]; then
+    report "unable to remove the $marketplace_name marketplace (see $command_log), so its plugins stay installed"
+    keep_unremoved
+    return 0
+  fi
+
+  marketplace_added=false
+  marketplace_record=null
+  for list in plugins previous-plugins; do
+    jq -c 'select(.result != "installed") | del(.pending)' "$work/$list" >"$work/plugins-kept" &&
+      mv "$work/plugins-kept" "$work/$list"
+  done
+  report "removed the $marketplace_name marketplace and its plugins. A session that loaded them keeps them until the next Claude Code start"
+}
+
+# Takes the layer's plugins away when no layer applies or another account's
+# layer installed them.
+remove_layer_plugins() {
+  remove_marketplace
+  jq -c 'select(.result == "installed" or .pending == true)' "$work/plugins" >"$work/plugins-kept" &&
+    mv "$work/plugins-kept" "$work/plugins"
+}
+
+# Whether an earlier start on this machine installed this version's plugins,
+# as a resumed, cleared or compacted session finds them. A plugin that an
+# earlier version left installed, or a pending plugin or marketplace, sends
+# the start through the full install, which settles it.
+has_installed_this_version() {
+  [ "$marketplace_added" = true ] &&
+    printf '%s' "$marketplace_record" | jq -e --arg package "$package" --arg version "$version" \
+      --arg directory "$destination" --arg config_directory "$config_directory" \
+      '.package == $package and .version == $version and .directory == $directory
+       and .config_directory == $config_directory and .pending != true' >/dev/null &&
+    jq -es --arg version "$version" \
+      'all(.[]; .pending != true and (.result != "installed" or .version == $version))' \
+      "$work/previous-plugins" >/dev/null
+}
+
+# Keeps what the earlier start did, links again what it linked, and reports
+# again what it reported.
+reuse_installed_plugins() {
+  cp "$work/previous-plugins" "$work/plugins"
+
+  while IFS= read -r name && IFS= read -r path; do
+    result=$(jq -r --arg name "$name" 'select(.name == $name) | .result' "$work/plugins" | sed -n 1p)
+    case "$result" in
+      installed | skipped) ;;
+      linked) link_plugin "$destination/$path" ;;
+      *) link_plugin_folder "$name" "$path" "no earlier start recorded the plugin $name" ;;
+    esac
+  done <"$work/plugin-folders"
+
+  jq -r 'select(.result == "skipped") | .reason // empty' "$work/plugins" >"$work/reasons-skipped"
+  while IFS= read -r reason; do skip "$reason"; done <"$work/reasons-skipped"
+  jq -r 'select(.result == "linked") | .reason // empty' "$work/plugins" | awk '!seen[$0]++' >"$work/reasons-linked"
+  while IFS= read -r reason; do report "$reason"; done <"$work/reasons-linked"
+}
+
+install_plugin() {
+  case "$1" in
+    '' | -* | *[!a-z0-9-]*)
+      unnamed="the plugin folder '$2' has no valid plugin name, so the layer linked its skills and commands, which bring no hooks or agents"
+      link_plugin_folder "$1" "$2" "$unnamed"
+      report "$unnamed"
+      return 0
+      ;;
+  esac
+
+  enabled_elsewhere=$(grep "^$1@" "$work/enabled-elsewhere" | sed -n 1p)
+
+  if [ -n "$enabled_elsewhere" ]; then
+    clash="the plugin $1 is enabled from the marketplace ${enabled_elsewhere#*@}, so the layer's $1 was not installed"
+    skip "$clash"
+    record_plugin "$1" skipped "$clash"
+    return 0
+  fi
+
+  # A retry of this version installs only what an earlier start did not.
+  if jq -se --arg name "$1" --arg version "$version" \
+    'any(.[]; .name == $name and .result == "installed" and .version == $version and .pending != true)' \
+    "$work/previous-plugins" >/dev/null; then
+    record_plugin "$1" installed
+    return 0
+  fi
+
+  if run_claude "$command_log" plugin install "$1@$marketplace_name" --scope user; then
+    record_plugin "$1" installed
+    return 0
+  fi
+
+  failed="unable to install the plugin $1 (see $command_log), so the layer linked its skills and commands, which bring no hooks or agents"
+  link_plugin_folder "$1" "$2" "$failed" true
+  report "$failed"
+}
+
+# Uninstalls what earlier starts installed, or may have, and this one did
+# not, and names the plugins this session keeps at their earlier version.
+settle_earlier_plugins() {
+  sed -n 'p;n' "$work/plugin-folders" >"$work/plugin-names"
+  jq -r 'select(.result == "installed") | .name' "$work/plugins" >"$work/installed-now"
+  earlier_installs | jq -r '.name, .version, .result' >"$work/earlier-plugins"
+  : >"$work/updated-plugins"
+
+  while IFS= read -r name && IFS= read -r earlier_version && IFS= read -r earlier_result; do
+    if grep -Fqx -- "$name" "$work/installed-now"; then
+      [ "$earlier_result" != installed ] || [ "$earlier_version" = "$version" ] ||
+        printf '%s\n' "$name" >>"$work/updated-plugins"
+      continue
+    fi
+
+    if ! run_claude_json plugin uninstall "$name@$marketplace_name" --scope user; then
+      [ "$(cli_failure_code)" = not_installed ] && continue
+      report "unable to uninstall the plugin $name, which this start did not install (see $command_log)"
+      earlier_installs | jq -c --arg name "$name" 'select(.name == $name) | .pending = true' >>"$work/plugins"
+    elif grep -Fqx -- "$name" "$work/plugin-names"; then
+      report "uninstalled the earlier install of the plugin $name. A session that loaded it keeps it until the next Claude Code start"
+    else
+      report "the plugin $name left the layer and was uninstalled. A session that loaded it keeps it until the next Claude Code start"
+    fi
+  done <"$work/earlier-plugins"
+
+  sort -u "$work/updated-plugins" >"$work/updated-plugins-once"
+  [ -s "$work/updated-plugins-once" ] || return 0
+  report "plugins that changed with $version: $(paste -sd, "$work/updated-plugins-once" | sed 's/,/, /g'). A session that loaded them keeps their earlier version until the next Claude Code start"
+}
+
+layer_marketplace_record() {
+  jq -nc --arg name "$marketplace_name" --arg package "$package" --arg version "$version" \
+    --arg directory "$destination" --arg config_directory "$config_directory" \
+    '{name: $name, package: $package, version: $version, directory: $directory,
+      config_directory: $config_directory}'
+}
+
+# Whether the release holds the marketplace the manifest names. The CLI
+# names the marketplace after its descriptor, so the descriptor must agree.
+has_layer_marketplace() {
+  descriptor="$destination/.claude-plugin/marketplace.json"
+
+  [ "$marketplace" = "$marketplace_name" ] &&
+    is_inside_package "$descriptor" && [ -f "$descriptor" ] &&
+    [ "$(jq -r '.name' "$descriptor" 2>/dev/null)" = "$marketplace_name" ]
+}
+
+# Installs the layer's plugins from the package's marketplace, so their
+# hooks, agents and MCP servers load along with their skills and commands.
+# Outside a cloud session, or when an install cannot happen, a plugin gets
+# its skills and commands as links.
+apply_plugins() {
+  : >"$work/plugin-folders"
+  while IFS= read -r name && IFS= read -r path; do
+    if ! is_package_path "$path" || [ ! -d "$destination/$path" ]; then
+      skip "the plugin folder '$path' is not a folder of the package"
+      continue
+    fi
+    printf '%s\n%s\n' "$name" "$path" >>"$work/plugin-folders"
+  done <"$work/manifest-plugins"
+  : >"$work/plugins"
+
+  # A user-scope install on a person's own machine would outlive the layer.
+  if [ "${CLAUDE_CODE_REMOTE:-}" != true ]; then
+    link_plugins "outside a cloud session"
+    return 0
+  fi
+
+  if [ ! -s "$work/plugin-folders" ]; then
+    remove_marketplace
+    return 0
+  fi
+
+  if ! has_layer_marketplace; then
+    fall_back_to_links "$package $version has no $marketplace_name marketplace"
+    return 0
+  fi
+
+  if has_installed_this_version; then
+    reuse_installed_plugins
+    return 0
+  fi
+
+  # An install the hook cannot record would outlive the layer.
+  if ! { mkdir -p "$state_directory" && [ -w "$state_directory" ] &&
+    { [ ! -e "$state_file" ] || [ -f "$state_file" ]; }; } 2>/dev/null; then
+    fall_back_to_links "unable to write $state_directory, where the hook records what it installs"
+    return 0
+  fi
+
+  if ! find_claude; then
+    fall_back_to_links "$claude_missing"
+    return 0
+  fi
+
+  start_command_log
+
+  # Plugins in another profile go first, since the record holds one profile.
+  if ! printf '%s' "$marketplace_record" | jq -e --arg config_directory "$config_directory" \
+    '. == null or .config_directory == $config_directory' >/dev/null; then
+    remove_marketplace
+  fi
+
+  if [ "$marketplace_added" = true ] &&
+    ! printf '%s' "$marketplace_record" | jq -e --arg config_directory "$config_directory" \
+      '.config_directory == $config_directory' >/dev/null; then
+    held="the $marketplace_name marketplace is still in another profile, so the layer linked the skills and commands of its plugins, which bring no hooks or agents"
+    link_plugin_folders "$held"
+    report "$held"
+    return 0
+  fi
+
+  if ! found_version=$(claude_version); then
+    fall_back_to_links "unable to read the claude CLI's version (see $command_log)"
+    return 0
+  fi
+
+  if ! is_version_at_least "$found_version" "$plugin_install_minimum"; then
+    fall_back_to_links "Claude Code $found_version loads plugins installed during a session from $plugin_install_minimum on"
+    return 0
+  fi
+
+  if ! list_plugins_enabled_elsewhere; then
+    fall_back_to_links "unable to list the installed plugins (see $command_log)"
+    return 0
+  fi
+
+  run_claude "$command_log" plugin marketplace add "$destination" --scope user
+  add_status=$?
+
+  # The deadline may stop an add after it changed the profile.
+  if [ "$add_status" -eq 124 ]; then
+    marketplace_added=true
+    marketplace_record=$(layer_marketplace_record | jq -c '.pending = true')
+  fi
+
+  if [ "$add_status" -ne 0 ]; then
+    fall_back_to_links "unable to add the $marketplace_name marketplace (see $command_log)"
+    return 0
+  fi
+
+  marketplace_added=true
+  marketplace_record=$(layer_marketplace_record)
+
+  while IFS= read -r name && IFS= read -r path; do
+    install_plugin "$name" "$path"
+  done <"$work/plugin-folders"
+
+  settle_earlier_plugins
+  [ "$(installed_plugin_count)" -gt 0 ] || remove_marketplace
+}
+
 # Writes a command that runs a file of the package. The second line marks
 # it as this package's, so a later version can replace or remove it.
 write_executable() (
@@ -393,14 +827,16 @@ read_manifest() {
     elif (optional("bin"; list(executable)) | not)    then error("invalid bin")
     elif (optional("claude_md"; line) | not)          then error("invalid claude_md")
     elif (optional("boot"; line) | not)               then error("invalid boot")
+    elif (optional("marketplace"; line) | not)        then error("invalid marketplace")
     else . end
   ' "$destination/manifest.json" >"$manifest" 2>"$work/manifest-error" &&
     # A trailing / or /. would leave the folder without a name.
     jq -r '.skills[]? | sub("(/\\.?)+$"; "")' "$manifest" >"$work/manifest-skills" &&
-    jq -r '.plugins[]?.path | sub("(/\\.?)+$"; "")' "$manifest" >"$work/manifest-plugins" &&
+    jq -r '.plugins[]? | (.name // ""), (.path | sub("(/\\.?)+$"; ""))' "$manifest" >"$work/manifest-plugins" &&
     jq -r '.bin[]? | .name, .run, (.with // "")' "$manifest" >"$work/manifest-bin" &&
     claude_md=$(jq -r '.claude_md // empty' "$manifest") &&
-    boot=$(jq -r '.boot // empty' "$manifest")
+    boot=$(jq -r '.boot // empty' "$manifest") &&
+    marketplace=$(jq -r '.marketplace // empty' "$manifest")
 }
 
 prepare_layer() {
@@ -427,13 +863,7 @@ apply_layer() {
     link_skill_folder "$destination/$path" ''
   done <"$work/manifest-skills"
 
-  while IFS= read -r path; do
-    if ! is_package_path "$path" || [ ! -d "$destination/$path" ]; then
-      skip "the plugin folder '$path' is not a folder of the package"
-      continue
-    fi
-    link_plugin "$destination/$path"
-  done <"$work/manifest-plugins"
+  apply_plugins
 
   while IFS= read -r name && IFS= read -r run && IFS= read -r runner; do
     case "$name" in
@@ -481,7 +911,7 @@ apply_layer() {
   if [ -n "$fallback_problem" ]; then
     report "$fallback_problem, so the hook applied the installed version $version"
   else
-    report "$package $version applied. Skills: $(count "$work/skills"). Commands: $(count "$work/commands"). Executables: $(count "$work/bin")"
+    report "$package $version applied. Skills: $(count "$work/skills"). Commands: $(count "$work/commands"). Executables: $(count "$work/bin"). Plugins: $(installed_plugin_count)"
   fi
 
   status=applied
@@ -543,6 +973,7 @@ fetch_layer() {
 no_layer() {
   status=none
   remove_dropped
+  remove_layer_plugins
   report "$*"
 }
 
@@ -553,9 +984,11 @@ main() {
   fi
 
   email=$(account_email)
+  read_previous_plugins
 
   if [ -n "$disabled_reason" ]; then
     remove_dropped
+    remove_layer_plugins
     report "$disabled_reason, so no layer was applied"
     status=disabled
     return 0
@@ -594,6 +1027,12 @@ main() {
     fi
   fi
 
+  # Plugins another account's layer installed stay on record until they go.
+  if ! printf '%s' "$marketplace_record" | jq -e --arg package "env-layer-$id" \
+    '. == null or .package == $package' >/dev/null; then
+    remove_layer_plugins
+  fi
+
   if ! command -v curl >/dev/null 2>&1 || ! command -v realpath >/dev/null 2>&1; then
     report "curl and realpath are required, so no layer was applied"
     return 0
@@ -622,11 +1061,13 @@ record_state() {
     --rawfile claude_md "$work/context" \
     --rawfile skills "$work/skills" --rawfile commands "$work/commands" \
     --rawfile bin "$work/bin" --rawfile skipped "$work/skipped" --rawfile report "$work/report" \
+    --argjson marketplace "$marketplace_record" --slurpfile plugins "$work/plugins" \
     'def lines: split("\n") | map(select(. != ""));
      {status: $status, email: $email, id: $id, package: $package, version: $version,
       directory: $directory, boot: $boot, session_id: $session_id,
       started_at: (if $started_at == "" then null else $started_at end), applied_at: $applied_at,
       skills: ($skills | lines), commands: ($commands | lines), executables: ($bin | lines),
+      marketplace: $marketplace, plugins: $plugins,
       claude_md_characters: ($claude_md | length), skipped: ($skipped | lines), report: ($report | lines)}' \
     >"$state" && mv "$state" "$state_file"
 }

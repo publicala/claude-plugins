@@ -77,6 +77,7 @@ The package holds a `manifest.json` at its top. All paths must resolve inside th
   "version": "1.3.0",
   "skills": ["repos/catalog-tools/.claude/skills"],
   "plugins": [{ "name": "notes", "path": "plugins/notes" }],
+  "marketplace": "cloud-layer",
   "bin": [{ "name": "catalog", "run": "repos/catalog-tools/catalog", "with": "php" }],
   "claude_md": "CLAUDE.md"
 }
@@ -87,10 +88,16 @@ The hook unpacks it under `~/.local/share/cloud-layers/env-layer-{id}/{version}`
 The layer puts skills and commands under `CLAUDE_CONFIG_DIR`. The default is `~/.claude`.
 
 - **Skills**: links each skill into `skills/`. A folder with a `SKILL.md` is one skill, and any other folder holds one skill per subfolder.
-- **Plugins**: links each plugin's skills into `skills/` and each Markdown file under its `commands/` into the same relative path under the profile's `commands/`. The layer loads skills and commands in the current session. A plugin's hooks, agents and MCP servers need the plugin in the environment's settings.
+- **Plugins**: in a cloud session (`CLAUDE_CODE_REMOTE=true`), installs each plugin at user scope, so its hooks, agents and MCP servers load along with its skills and commands, all named after the plugin (`/notes:jot`). Elsewhere, and when an install can't happen, links the plugin's skills into `skills/` and each Markdown file under its `commands/` into the same relative path under the profile's `commands/`. Linked entries load in the current session without the plugin's name, and the plugin's hooks, agents and MCP servers don't load.
 - **Executables**: writes a wrapper into `~/.local/bin` that runs the file. If a shared executable has the same name, the hook keeps the shared executable and reports the conflict. `"with": "php"` runs the file with `$CLOUD_LAYERS_PHP`, or `php` when that's unset.
 - **Instructions**: hands `CLAUDE.md` to Claude as session context.
 - **Boot script**: a second SessionStart entry runs the manifest's `boot` script in the background, so the first prompt never waits for it. It waits for the layer hook to record this session start, then runs the script with bash from the package's `repos/` folder (the package root when there's none). `LAYER_DIR` holds the package root and `LAYER_VERSION` the version. The script gets the session's environment and network, the layer's executables on `PATH`, and 5 minutes.
+
+A release with plugins carries `.claude-plugin/marketplace.json` at its top: a marketplace named `cloud-layer` with one entry per plugin, which the manifest names in `marketplace`. Claude Code installs a plugin from its own folder, so every file and link of a plugin stays inside that folder. The hook runs `claude plugin marketplace add` on the release folder and `claude plugin install <name>@cloud-layer` for each plugin, with the `claude` CLI from `PATH` outside `~/.local/bin`, or the native installer's `~/.local/bin/claude` link. It needs Claude Code 2.1.339 or later, which loads a plugin installed during a session into that session. The CLI's output goes to `~/.local/state/cloud-layers/claude-plugin.log`, which the report names and never quotes.
+
+The hook links a plugin's skills and commands, and reports why, when the CLI is missing or older, the release has no `cloud-layer` marketplace, the hook can't write its state folder, an earlier install stays in another profile, or the install fails or runs past the hook's deadline. The next start tries an unfinished install again. When a plugin with the same name is enabled from another marketplace, the hook leaves that one in place and skips the layer's plugin.
+
+A later start on the same machine and version reuses the install and runs no CLI. A new version points the marketplace at its own release, which every installed plugin loads from, and uninstalls the plugins it no longer installs. When a version has no plugins, the layer is off, the account has no release or another account signs in, the hook runs `claude plugin marketplace remove cloud-layer` in the profile that installed it, which uninstalls its plugins. A removal or uninstall that fails stays in `applied.json`, and the next start tries again. A session that already loaded a plugin keeps it, at the version it loaded, until Claude Code starts again.
 
 A boot script runs once per machine and version, whatever its outcome, so a resumed session on the same machine skips it. Its output goes to `~/.local/state/cloud-layers/boots/{package}/{version}/boot.log`, and `boot.json` next to it records the outcome. When the script fails or runs past its limit, the hook wakes Claude with a notice that names the log. The notice never quotes the script's output, which can hold anything the script fetched. A service the script starts in the background keeps running.
 
@@ -104,7 +111,7 @@ If you turn layers off or remove the store URL after the hook records a layer ru
 
 A 404 from the package's `latest` lookup means the account has no published layer. The hook reports this in the session, removes the layer's entries, and blocks fallback until a successful lookup finds a release. For other store failures, including a missing release archive, it uses the newest eligible cached release with a valid manifest and reports the failure and the fallback on one line.
 
-The hook records layer runs and cleanup in `~/.local/state/cloud-layers/applied.json`. This file stays on the machine and lists the account, version, links, and reasons for any skipped entries.
+The hook records layer runs and cleanup in `~/.local/state/cloud-layers/applied.json`. This file stays on the machine and lists the account, version, links, the marketplace and each plugin's result, and reasons for any skipped entries.
 
 | Variable | Effect |
 | --- | --- |
@@ -118,4 +125,4 @@ Layers assume one account per home directory.
 
 ## Requirements
 
-`curl`, `jq`, `tar` and `sha256sum` (or `shasum`) on `PATH`. Personal layers also use `realpath`. A boot script runs only with `bash` and a `timeout` that takes `--kill-after` on `PATH`, outside `~/.local/bin`, where the layer's commands live.
+`curl`, `jq`, `tar` and `sha256sum` (or `shasum`) on `PATH`. Personal layers also use `realpath`, and install plugins with the `claude` CLI. A boot script runs only with `bash` and a `timeout` that takes `--kill-after` on `PATH`, outside `~/.local/bin`, where the layer's commands live.
