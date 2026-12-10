@@ -11,6 +11,8 @@
 . "${0%/*}/store.sh"
 # shellcheck source=layer-ownership.sh
 . "${0%/*}/layer-ownership.sh"
+# shellcheck source=commands.sh
+. "${0%/*}/commands.sh"
 
 prefer_shared_executables=${1:-}
 
@@ -20,8 +22,7 @@ store_token="${CLOUD_ARTIFACTS_TOKEN:-network-secret}"
 store_url="${CLOUD_ARTIFACTS_URL%/}"
 install_root="${CLOUD_ARTIFACTS_HOME:-$HOME/.local/share/cloud-artifacts}"
 skills_directory="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
-# Stays under the hook's 120 s timeout, which discards all output when it fires.
-store_deadline=$(($(date +%s) + ${CLOUD_ARTIFACTS_BUDGET_SECONDS:-100}))
+store_deadline=$(deadline_within "${CLOUD_ARTIFACTS_BUDGET_SECONDS:-100}")
 bin_directory="$HOME/.local/bin"
 
 report_file=$(mktemp) || exit 0

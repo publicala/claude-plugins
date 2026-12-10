@@ -56,29 +56,12 @@ directory=$(field directory)
 
 bin_directory="$HOME/.local/bin"
 
-# The runners come from PATH without the layer's commands, so a layer command
-# named timeout or bash cannot stand in for them.
-runner_path=
-set -f
-old_ifs=$IFS
-IFS=:
-for entry in $PATH; do
-  [ "${entry%/}" = "$bin_directory" ] || runner_path="${runner_path:+$runner_path:}$entry"
-done
-IFS=$old_ifs
-set +f
-
-absolute_command() {
-  # shellcheck disable=SC2016 # The inner sh expands its own argument.
-  found=$(/usr/bin/env PATH="$runner_path" /bin/sh -c 'command -v "$1"' sh "$1") || return 1
-  case "$found" in
-    /*) printf '%s' "$found" ;;
-    *) printf '%s/%s' "$PWD" "$found" ;;
-  esac
-}
+# The hook runs this file by its full path, so $0 names its directory.
+# shellcheck source=commands.sh
+. "${0%/*}/commands.sh"
 
 # Resolved before the script's directory changes.
-if ! timeout_command=$(absolute_command timeout) || ! bash_command=$(absolute_command bash) ||
+if ! timeout_command=$(resolve_command timeout) || ! bash_command=$(resolve_command bash) ||
   ! "$timeout_command" --kill-after=1 5 true >/dev/null 2>&1; then
   printf 'cloud-layers: the boot script of %s %s did not run, since it needs bash and a timeout that takes --kill-after on PATH. The rest of the layer applied.\n' \
     "$package" "$version" >&2
