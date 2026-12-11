@@ -59,7 +59,7 @@ describe("findEscapingPaths", () => {
     ]);
   });
 
-  test("reads a link definition that a list item or a quote indents", () => {
+  test("reads a link definition that a list item or a quote indents, never one in an indented code block", () => {
     expect(
       escapes("plugins/demo/references/guide.md", [
         "- Read [the notes][notes].",
@@ -69,6 +69,10 @@ describe("findEscapingPaths", () => {
         "> See [the tasks][tasks].",
         ">",
         "> [tasks]: ../../shared/tasks.md",
+        "",
+        "Write a definition like this one:",
+        "",
+        "    [example]: ../../shared/example.md",
       ]),
     ).toEqual([
       "3 reads ../../shared/notes.md",

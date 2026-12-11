@@ -6,6 +6,7 @@ import { join, posix } from "node:path";
 import { type Node, parseTree } from "jsonc-parser";
 
 import { type Finding, lineAt, type Annotation } from "./workflow-command";
+import { locatedLinkTargets } from "./markdown-links";
 import { isShellScript } from "./shell-scripts";
 import { unquoteSkillVariables } from "./skill-variables";
 import { readTypeScript } from "./typescript-source";
@@ -30,9 +31,9 @@ const SCRIPT_DIRECTORY_PATH = new RegExp(
 // line where it was.
 const SHELL_COMMENT = /^[ \t]*#.*$/gm;
 
-// A Markdown link or image destination, inline or in a definition, which
-// a list item or a quote can indent.
-const LINK_DESTINATION = /(?:\]\(\s*<?|^[ \t>]*\[[^\]]+\]:\s*<?)([^\s)>]+)/gm;
+// A Markdown link or image destination, inline or in a top-level
+// definition.
+const LINK_DESTINATION = /(?:\]\(\s*<?|^ {0,3}\[[^\]]+\]:\s*<?)([^\s)>]+)/gm;
 
 // The plugin.json keys that hold component paths, per
 // https://code.claude.com/docs/en/plugins-reference#fields. Each takes a
@@ -165,36 +166,19 @@ function fileReferences(
   source: string,
   directory: string,
 ): Reference[] {
-  const relativeTo = (
-    pattern: RegExp,
-    group: number,
-    ignored?: RegExp,
-  ): Reference[] =>
-    [
-      ...(ignored === undefined
-        ? source
-        : source.replaceAll(ignored, (code) => code.replaceAll(/[^\n]/g, " "))
-      ).matchAll(pattern),
-    ].map((match) => {
-      const written = match[group] ?? "";
-
-      return {
-        index: match.index,
-        written,
-        base: directory,
-        relativePath: written.split("#")[0] ?? "",
-      };
-    });
-
   if (path.endsWith(".md")) {
-    return relativeTo(LINK_DESTINATION, 1, MARKDOWN_CODE).filter(
-      ({ written }) =>
-        !written.startsWith("${") && !/^[a-z][a-z0-9+.-]*:/i.test(written),
-    );
+    return markdownReferences(source, directory);
   }
 
   if (path.endsWith(".html")) {
-    return relativeTo(HTML_REFERENCE, 2);
+    return [...source.matchAll(HTML_REFERENCE)].map(
+      ({ 2: written = "", index }) => ({
+        index,
+        written,
+        base: directory,
+        relativePath: written.split("#")[0] ?? "",
+      }),
+    );
   }
 
   if (path.endsWith(".css")) {
@@ -232,6 +216,42 @@ function fileReferences(
   }
 
   return codeReferences(source, directory);
+}
+
+/**
+ * The link destinations in a Markdown file, each at the index where it
+ * starts: every one the parser reads, a definition that a list item or a
+ * quote indents included, and a top-level definition no link uses, which
+ * an agent still reads.
+ */
+function markdownReferences(source: string, directory: string): Reference[] {
+  const masked = source.replaceAll(MARKDOWN_CODE, (code) =>
+    code.replaceAll(/[^\n]/g, " "),
+  );
+  const destinations = new Map<number, string>([
+    ...[...masked.matchAll(LINK_DESTINATION)].map(
+      ({ 0: match, 1: written = "", index }): [number, string] => [
+        index + match.length - written.length,
+        written,
+      ],
+    ),
+    ...locatedLinkTargets(source).flatMap(
+      ({ target, index }): [number, string][] =>
+        index === undefined ? [] : [[index, target]],
+    ),
+  ]);
+
+  return [...destinations]
+    .filter(
+      ([, written]) =>
+        !written.startsWith("${") && !/^[a-z][a-z0-9+.-]*:/i.test(written),
+    )
+    .map(([index, written]) => ({
+      index,
+      written,
+      base: directory,
+      relativePath: written.split("#")[0] ?? "",
+    }));
 }
 
 /**
