@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 import { pluginNames } from "./plugin-manifests";
 import { leavesDirectory } from "./plugin-paths";
@@ -26,8 +26,7 @@ interface LinkProblem {
   file: string;
   plugin: string;
   // unfollowed: a clone can't follow it. omitted: install leaves it out.
-  // breaks: the copy keeps it, and there it leads out of the plugin.
-  kind: "unfollowed" | "omitted" | "breaks";
+  kind: "unfollowed" | "omitted";
 }
 
 export interface StagedInstall {
@@ -89,8 +88,9 @@ function realPathWithin(directory: string, path: string): string | undefined {
  * Copies a plugin from a clone as install copies it. A link that points
  * inside the directory being copied stays a link. Any other link is
  * replaced by a copy of its target, which is copied by the same rules,
- * unless the target is missing, holds the link, or is a directory the
- * copy is already following: install leaves those out.
+ * unless the target holds the link or is a directory the copy is already
+ * following: install leaves those out. The copy also leaves out a link
+ * that leads nowhere.
  */
 function copyAsInstalled(
   clone: string,
@@ -98,8 +98,6 @@ function copyAsInstalled(
   destination: string,
 ): LinkProblem[] {
   const problems: LinkProblem[] = [];
-  // Each link the copy keeps, with its path in the repository.
-  const links = new Map<string, string>();
 
   const copyLink = (
     root: string,
@@ -110,19 +108,19 @@ function copyAsInstalled(
     const file = relative(clone, source);
     const directory = dirname(source);
     const real = realPathWithin(clone, source);
-    // Install resolves a link as the system does, and one that leads
-    // nowhere as it is written.
-    const target = real ?? resolve(directory, readlinkSync(source));
 
-    if (isWithin(root, target)) {
-      symlinkSync(relative(directory, target) || ".", copy);
-      links.set(copy, file);
+    // The copy leaves out a link that leads nowhere, which reads no file
+    // for users however install copies it.
+    if (real === undefined) {
+      problems.push({ file, plugin, kind: "unfollowed" });
 
       return;
     }
 
-    if (real === undefined) {
-      problems.push({ file, plugin, kind: "unfollowed" });
+    // Install resolves a link as the system does, and keeps one inside the
+    // directory it copies with the path to its target.
+    if (isWithin(root, real)) {
+      symlinkSync(relative(directory, real) || ".", copy);
 
       return;
     }
@@ -168,12 +166,7 @@ function copyAsInstalled(
 
   copyTree(pluginRoot, pluginRoot, destination, []);
 
-  return [
-    ...problems,
-    ...[...links]
-      .filter(([copy]) => realPathWithin(destination, copy) === undefined)
-      .map(([, file]) => ({ file, plugin, kind: "breaks" as const })),
-  ];
+  return problems;
 }
 
 /**
@@ -258,10 +251,6 @@ function linkMessage(root: string, { file, plugin, kind }: LinkProblem) {
 
   if (kind === "omitted") {
     return `${link}, a directory that holds the link or that install is already copying, so install leaves the link out of ${plugin}. Link to the files the plugin needs.`;
-  }
-
-  if (kind === "breaks") {
-    return `${link}, and install copies the link as it is into ${plugin}, where it leads to no file inside the plugin. Point it at a committed file next to it or below it.`;
   }
 
   return existsSync(join(root, file))

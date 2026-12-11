@@ -14,10 +14,10 @@ import { tempRepo } from "./temp-repo";
 
 const NOT_IN_CLONE =
   "which resolves in this checkout but not in a marketplace clone: the link, or one on its way, is absolute or reaches a file git does not carry. Install would have no file to copy in its place. Link to a committed file with a relative path.";
+const DOES_NOT_EXIST =
+  "which does not exist, so install has no file to copy in its place. Restore the target or remove the link.";
 const OMITTED =
   "a directory that holds the link or that install is already copying, so install leaves the link out of plugins/demo. Link to the files the plugin needs.";
-const BREAKS =
-  "and install copies the link as it is into plugins/demo, where it leads to no file inside the plugin. Point it at a committed file next to it or below it.";
 
 /**
  * A plugin with each kind of link install meets in a checkout and a clone
@@ -56,7 +56,6 @@ async function sharingRepo(): Promise<string> {
 
   await mkdir(join(root, "plugins/demo/references"));
   await mkdir(join(root, "shared/hooks/inner"));
-  await link("gone.md", "shared/hooks/broken.md");
   await link("../notes.md", "shared/hooks/out.md");
   await link("..", "shared/hooks/inner/back");
   await link("..", "shared/hooks/up2");
@@ -68,7 +67,6 @@ async function sharingRepo(): Promise<string> {
   await link("README.md", "plugins/demo/guide.md");
   await link("../..", "plugins/demo/up");
   await link("..", "plugins/demo/parent");
-  await link("../../shared/gone.md", "plugins/demo/gone.md");
   // A .. after a directory link leaves the link's target.
   await link("sub/deep", "plugins/demo/alias");
   await link("alias/../config.json", "plugins/demo/x.json");
@@ -80,7 +78,8 @@ async function sharingRepo(): Promise<string> {
   return root;
 }
 
-// Adds the links that resolve in the checkout but not in a clone.
+// Adds the links that lead nowhere, which the copy leaves out, and those
+// that resolve in the checkout but not in a clone.
 async function linkedRepo(outside: string): Promise<string> {
   const root = await sharingRepo();
   const link = (target: string, path: string) =>
@@ -93,6 +92,9 @@ async function linkedRepo(outside: string): Promise<string> {
   await writeFile(join(root, "shared/hooks/ignored/local.json"), "{}\n");
   await writeFile(join(outside, "x.md"), "# X\n");
   await link("../gone.json", ".claude-plugin/missing.json");
+  await link("gone.md", "shared/hooks/broken.md");
+  await link("../../shared/gone.md", "plugins/demo/gone.md");
+  await link("missing/../README.md", "plugins/demo/dotdot.md");
   await link("shared/notes.md", "alias.md");
   await link("../../ignored/secret.md", "plugins/demo/secret.md");
   await link("../../alias.md", "plugins/demo/via-alias.md");
@@ -154,9 +156,12 @@ describe("validateLinkTargets", () => {
           message: `links to ${join(root, "shared/notes.md")}, ${NOT_IN_CLONE}`,
         },
         {
+          file: "plugins/demo/dotdot.md",
+          message: `links to missing/../README.md, ${DOES_NOT_EXIST}`,
+        },
+        {
           file: "plugins/demo/gone.md",
-          message:
-            "links to ../../shared/gone.md, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.",
+          message: `links to ../../shared/gone.md, ${DOES_NOT_EXIST}`,
         },
         {
           file: "plugins/demo/outside.md",
@@ -174,7 +179,7 @@ describe("validateLinkTargets", () => {
         },
         {
           file: "shared/hooks/broken.md",
-          message: `links to gone.md, ${BREAKS}`,
+          message: `links to gone.md, ${DOES_NOT_EXIST}`,
         },
         { file: "shared/hooks/up2", message: `links to .., ${OMITTED}` },
       ]);
@@ -191,7 +196,10 @@ describe("validateLinkTargets", () => {
       await symlink("../../shared", join(root, "plugins/demo/two"));
 
       expect(await validateLinkTargets(root)).toEqual([
-        { file: "shared/broken.md", message: `links to gone.md, ${BREAKS}` },
+        {
+          file: "shared/broken.md",
+          message: `links to gone.md, ${DOES_NOT_EXIST}`,
+        },
       ]);
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -230,7 +238,6 @@ describe("stageInstall", () => {
           ...plugin,
           alias: "-> sub/deep",
           "guide.md": "-> README.md",
-          "hooks/broken.md": "-> gone.md",
           "hooks/inner/back": "-> ..",
           loop: "-> .",
           "x.json": "-> sub/config.json",
