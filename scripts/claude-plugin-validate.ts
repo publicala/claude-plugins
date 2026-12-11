@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 
-// Runs `claude plugin validate` on the marketplace and on every plugin, and
-// fails on each error and warning it reports except one: plugin.json carries
-// no version, as CLAUDE.md asks.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join, relative } from "node:path";
+// Runs `claude plugin validate` on the marketplace and on every plugin as
+// install copies it, and fails on each error and warning it reports except
+// one: plugin.json carries no version, as CLAUDE.md asks.
+import { cpSync, existsSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, posix, relative } from "node:path";
 
 import {
   lineOfPath,
@@ -114,10 +116,13 @@ function lineOfIssue(file: string, path: string): number | undefined {
     .find((line) => line !== undefined);
 }
 
-/** Each error and warning in the report, as an annotation on its file. */
+/**
+ * Each error and warning in the report, as an annotation on the
+ * repository file that repoPath names for the file the report names.
+ */
 export function reportProblems(
-  root: string,
   report: ValidationReport,
+  repoPath: (file: string) => string,
 ): Annotation[] {
   return [report.manifest, ...report.contents]
     .filter((fileReport) => fileReport !== null)
@@ -130,7 +135,7 @@ export function reportProblems(
       ]
         .filter(({ issue }) => !MARKETPLACE_PLUGIN_PATH.test(issue.path))
         .map(({ issue, severity }) => ({
-          file: relative(root, file),
+          file: repoPath(file),
           line: lineOfIssue(file, issue.path),
           message: `claude plugin validate reports ${severity} at ${issue.path}: ${issue.message}`,
         })),
@@ -156,21 +161,28 @@ async function run(
   return { stdout, stderr, exitCode };
 }
 
+/** A manifest to validate, and the way back to the repository's files. */
+interface Target {
+  manifest: string;
+  repoPath: (file: string) => string;
+}
+
 async function validateTarget(
-  root: string,
   claude: string,
-  target: string,
+  cwd: string,
+  { manifest, repoPath }: Target,
 ): Promise<Annotation[]> {
   const { stdout, stderr, exitCode } = await run(
-    [claude, "plugin", "validate", "--json", target],
-    root,
+    [claude, "plugin", "validate", "--json", manifest],
+    cwd,
   );
-  const command = `claude plugin validate --json ${relative(root, target)}`;
+  const command = `claude plugin validate --json ${repoPath(manifest)}`;
+  const errorOutput = stderr.trim() || "(none)";
   const report = parseReport(stdout);
 
   if (report === undefined) {
     throw new Error(
-      `${command} exited ${exitCode} without a report this check can read. Run it in ${root} to see why. Its error output: ${stderr.trim() || "(none)"}`,
+      `${command} exited ${exitCode} without a report this check can read. Its error output: ${errorOutput}`,
     );
   }
 
@@ -181,42 +193,93 @@ async function validateTarget(
   // Without --strict, the CLI exits 1 only for an error in its report.
   if (exitCode !== 0 && !namesAnError) {
     throw new Error(
-      `${command} exited ${exitCode}, and its report names no error. Run it in ${root} to see why. Its error output: ${stderr.trim() || "(none)"}`,
+      `${command} exited ${exitCode}, and its report names no error. Its error output: ${errorOutput}`,
     );
   }
 
-  return reportProblems(root, report);
+  return reportProblems(report, repoPath);
 }
 
 /**
- * Validates the marketplace manifest and each plugin's plugin.json. Given
- * a directory, the CLI validates a marketplace.json over a plugin.json, so
+ * Copies a plugin's files the way install does, each symlink replaced by
+ * a copy of its target, and names the plugin's manifest in the copy. A
+ * finding on a copied file lands on the file the symlink points at.
+ */
+function stagePlugin(
+  root: string,
+  files: string[],
+  name: string,
+  stage: string,
+): Target {
+  const pluginRoot = `plugins/${name}`;
+  const copy = join(stage, name);
+
+  const pluginFiles = files.filter((file) => file.startsWith(`${pluginRoot}/`));
+
+  for (const path of pluginFiles) {
+    cpSync(join(root, path), join(copy, posix.relative(pluginRoot, path)), {
+      dereference: true,
+      recursive: true,
+    });
+  }
+
+  return {
+    manifest: join(copy, posix.relative(pluginRoot, manifestPath(name))),
+    repoPath: (file) => {
+      const inPlugin = join(pluginRoot, relative(copy, file));
+      const inRepository = join(root, inPlugin);
+
+      return existsSync(inRepository)
+        ? relative(root, realpathSync(inRepository))
+        : inPlugin;
+    },
+  };
+}
+
+/**
+ * Validates the marketplace manifest in place, and each plugin's
+ * plugin.json in a copy laid out as install lays it out. Given a
+ * directory, the CLI validates a marketplace.json over a plugin.json, so
  * each run names its manifest.
  */
 export async function validateWithClaude(
   root: string,
   claude: string,
 ): Promise<{ plugins: number; problems: Annotation[] }> {
-  // Every target starts at the root's real path, so each file a report
-  // names sits under it whether or not the CLI resolves links.
+  // A report names each file under the path the CLI was given. Real paths
+  // keep those under the root and the stage, whether or not the CLI
+  // resolves links.
   const realRoot = realpathSync(root);
-  const plugins = pluginNames(repoFiles(realRoot));
-  const targets = [MARKETPLACE, ...plugins.map(manifestPath)].map((path) =>
-    join(realRoot, path),
+  const files = repoFiles(realRoot);
+  const plugins = pluginNames(files);
+  const stage = realpathSync(
+    await mkdtemp(join(tmpdir(), "claude-plugin-validate-")),
   );
 
-  const problems = await Promise.all(
-    targets.map((target) => validateTarget(realRoot, claude, target)),
-  );
+  try {
+    const targets: Target[] = [
+      {
+        manifest: join(realRoot, MARKETPLACE),
+        repoPath: (file) => relative(realRoot, file),
+      },
+      ...plugins.map((name) => stagePlugin(realRoot, files, name, stage)),
+    ];
+    const problems = await Promise.all(
+      targets.map((target) => validateTarget(claude, realRoot, target)),
+    );
 
-  return {
-    plugins: plugins.length,
-    problems: problems
-      .flat()
-      .toSorted(
-        (a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0),
-      ),
-  };
+    return {
+      plugins: plugins.length,
+      problems: problems
+        .flat()
+        .toSorted(
+          (a, b) =>
+            a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0),
+        ),
+    };
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
 }
 
 export async function main(

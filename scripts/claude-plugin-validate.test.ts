@@ -1,8 +1,8 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 import {
   isAcceptedWarning,
@@ -12,7 +12,6 @@ import {
   type ValidationReport,
   validateWithClaude,
 } from "./claude-plugin-validate";
-import { MARKETPLACE, manifestPath } from "./plugin-manifests";
 import { tempRepo } from "./temp-repo";
 
 const MISSING_VERSION = {
@@ -138,7 +137,6 @@ describe("reportProblems", () => {
     try {
       expect(
         reportProblems(
-          root,
           report(
             {
               file: join(root, "plugins/demo/.claude-plugin/plugin.json"),
@@ -162,6 +160,7 @@ describe("reportProblems", () => {
               ],
             },
           ),
+          (file) => relative(root, file),
         ),
       ).toEqual([
         {
@@ -190,7 +189,6 @@ describe("reportProblems", () => {
     try {
       expect(
         reportProblems(
-          root,
           report({
             file: join(root, ".claude-plugin/marketplace.json"),
             errors: [
@@ -198,6 +196,7 @@ describe("reportProblems", () => {
               { path: "plugins[0] → source", message: "Invalid input" },
             ],
           }),
+          (file) => relative(root, file),
         ),
       ).toEqual([
         {
@@ -221,7 +220,6 @@ describe("reportProblems", () => {
   test("leaves the plugin.json findings the marketplace repeats to the plugin's own run", () => {
     expect(
       reportProblems(
-        "/repo",
         report({
           file: "/repo/.claude-plugin/marketplace.json",
           errors: [
@@ -232,26 +230,41 @@ describe("reportProblems", () => {
             { path: "plugins[1] plugin.json → bogus", message: "Unknown" },
           ],
         }),
+        (file) => relative("/repo", file),
       ),
     ).toEqual([]);
   });
 });
 
+interface FakeRun {
+  stdout: string;
+  exitCode?: number;
+  stderr?: string;
+}
+
+// The stand-in reads the directory that holds the manifest it validates
+// into this placeholder, the root for the marketplace and the staged copy
+// for a plugin.
+const DIRECTORY = "@DIRECTORY@";
+
 /**
- * A stand-in for claude that prints a report for each target it expects,
- * and fails a call it does not.
+ * A stand-in for claude that prints a report for the marketplace and for
+ * the demo plugin, and fails any other call.
  */
 async function fakeClaude(
   directory: string,
-  runs: Record<string, { stdout: string; exitCode?: number; stderr?: string }>,
+  runs: { marketplace: FakeRun; demo: FakeRun },
 ): Promise<string> {
   const cases = await Promise.all(
-    Object.entries(runs).map(async ([target, run], index) => {
+    [
+      { pattern: "*'/.claude-plugin/marketplace.json'", run: runs.marketplace },
+      { pattern: "*'/demo/.claude-plugin/plugin.json'", run: runs.demo },
+    ].map(async ({ pattern, run }, index) => {
       const stdout = join(directory, `${index}.out`);
 
       await writeFile(stdout, run.stdout);
 
-      return `  '${target}')\n    cat '${stdout}'\n    printf '%s' '${run.stderr ?? ""}' >&2\n    exit ${run.exitCode ?? 0}\n    ;;`;
+      return `  ${pattern})\n    sed "s|${DIRECTORY}|$directory|g" '${stdout}'\n    printf '%s' '${run.stderr ?? ""}' >&2\n    exit ${run.exitCode ?? 0}\n    ;;`;
     }),
   );
   const claude = join(directory, "claude");
@@ -264,6 +277,7 @@ async function fakeClaude(
       "  echo '2.1.332 (Claude Code)'",
       "  exit 0",
       "fi",
+      'directory="${4%/.claude-plugin/*}"',
       'case "$4" in',
       ...cases,
       "esac",
@@ -279,46 +293,42 @@ async function fakeClaude(
 
 /** A repository with one plugin, and a stand-in claude that reports on it. */
 async function withFakeClaude(
-  runs: (
-    root: string,
-  ) => Record<string, { stdout: string; exitCode?: number; stderr?: string }>,
+  runs: { marketplace: FakeRun; demo: FakeRun },
   use: (root: string, claude: string) => Promise<void>,
 ): Promise<void> {
-  const root = realpathSync(
-    await tempRepo({
-      ".claude-plugin/marketplace.json": MARKETPLACE_JSON,
-      "plugins/demo/.claude-plugin/plugin.json": PLUGIN_JSON,
-    }),
-  );
+  const root = await tempRepo({
+    ".claude-plugin/marketplace.json": MARKETPLACE_JSON,
+    "plugins/demo/.claude-plugin/plugin.json": PLUGIN_JSON,
+  });
   const tools = await mkdtemp(join(tmpdir(), "claude-"));
 
   try {
-    await use(root, await fakeClaude(tools, runs(root)));
+    await use(realpathSync(root), await fakeClaude(tools, runs));
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(tools, { recursive: true, force: true });
   }
 }
 
-const passing = (file: string) =>
-  JSON.stringify({
-    manifest: { file, errors: [], warnings: [MISSING_VERSION] },
+/** A report of the manifest, with only the missing version. */
+const passing = (manifest: string): FakeRun => ({
+  stdout: JSON.stringify({
+    manifest: {
+      file: `${DIRECTORY}/.claude-plugin/${manifest}`,
+      errors: [],
+      warnings: [MISSING_VERSION],
+    },
     contents: [],
-  });
+  }),
+});
 
 describe("validateWithClaude", () => {
   test("validates the marketplace and every plugin, and passes the missing version", async () => {
     await withFakeClaude(
-      (root) => ({
-        [join(root, MARKETPLACE)]: {
-          stdout: passing(join(root, ".claude-plugin/marketplace.json")),
-        },
-        [join(root, manifestPath("demo"))]: {
-          stdout: passing(
-            join(root, "plugins/demo/.claude-plugin/plugin.json"),
-          ),
-        },
-      }),
+      {
+        marketplace: passing("marketplace.json"),
+        demo: passing("plugin.json"),
+      },
       async (root, claude) => {
         expect(await validateWithClaude(root, claude)).toEqual({
           plugins: 1,
@@ -328,38 +338,36 @@ describe("validateWithClaude", () => {
     );
   });
 
-  test("validates each manifest by its path, and reports every run's findings in order of file and line", async () => {
+  test("names the repository file of each finding in a plugin's copy, in order of file and line", async () => {
     await withFakeClaude(
-      (root) => ({
-        [join(root, MARKETPLACE)]: {
+      {
+        marketplace: {
           stdout: JSON.stringify({
-            manifest: {
-              file: join(root, MARKETPLACE),
-              errors: [],
+            manifest: fileReport({
+              file: `${DIRECTORY}/.claude-plugin/marketplace.json`,
               warnings: [{ path: "description", message: "Too short." }],
-            },
+            }),
             contents: [],
           }),
         },
-        [join(root, manifestPath("demo"))]: {
+        demo: {
           stdout: JSON.stringify({
-            manifest: {
-              file: join(root, manifestPath("demo")),
-              errors: [],
+            manifest: fileReport({
+              file: `${DIRECTORY}/.claude-plugin/plugin.json`,
               warnings: [
                 { path: "bogus", message: "Unknown field 'bogus'." },
                 { path: "author.name", message: "Too short." },
               ],
-            },
+            }),
             contents: [
               fileReport({
-                file: join(root, "plugins/demo/hooks/hooks.json"),
+                file: `${DIRECTORY}/hooks/hooks.json`,
                 warnings: [{ path: "hooks", message: "Unknown hook event." }],
               }),
             ],
           }),
         },
-      }),
+      },
       async (root, claude) => {
         expect(
           (await validateWithClaude(root, claude)).problems.map(
@@ -377,22 +385,18 @@ describe("validateWithClaude", () => {
 
   test("names the command and its error output when claude prints no report it can read", async () => {
     await withFakeClaude(
-      (root) => ({
-        [join(root, MARKETPLACE)]: {
+      {
+        marketplace: {
           stdout: "",
           exitCode: 1,
           stderr: "unknown option --json",
         },
-        [join(root, manifestPath("demo"))]: {
-          stdout: passing(
-            join(root, "plugins/demo/.claude-plugin/plugin.json"),
-          ),
-        },
-      }),
+        demo: passing("plugin.json"),
+      },
       async (root, claude) => {
         expect(await rejectionOf(validateWithClaude(root, claude))).toEqual(
           new Error(
-            `claude plugin validate --json .claude-plugin/marketplace.json exited 1 without a report this check can read. Run it in ${root} to see why. Its error output: unknown option --json`,
+            "claude plugin validate --json .claude-plugin/marketplace.json exited 1 without a report this check can read. Its error output: unknown option --json",
           ),
         );
       },
@@ -401,21 +405,14 @@ describe("validateWithClaude", () => {
 
   test("refuses an exit code that its report does not explain", async () => {
     await withFakeClaude(
-      (root) => ({
-        [join(root, MARKETPLACE)]: {
-          stdout: passing(join(root, ".claude-plugin/marketplace.json")),
-        },
-        [join(root, manifestPath("demo"))]: {
-          stdout: passing(
-            join(root, "plugins/demo/.claude-plugin/plugin.json"),
-          ),
-          exitCode: 1,
-        },
-      }),
+      {
+        marketplace: passing("marketplace.json"),
+        demo: { ...passing("plugin.json"), exitCode: 1 },
+      },
       async (root, claude) => {
         expect(await rejectionOf(validateWithClaude(root, claude))).toEqual(
           new Error(
-            `claude plugin validate --json plugins/demo/.claude-plugin/plugin.json exited 1, and its report names no error. Run it in ${root} to see why. Its error output: (none)`,
+            "claude plugin validate --json plugins/demo/.claude-plugin/plugin.json exited 1, and its report names no error. Its error output: (none)",
           ),
         );
       },
@@ -426,16 +423,10 @@ describe("validateWithClaude", () => {
 describe("main", () => {
   test("prints the Claude Code version and exits 0 when only the version is missing", async () => {
     await withFakeClaude(
-      (root) => ({
-        [join(root, MARKETPLACE)]: {
-          stdout: passing(join(root, ".claude-plugin/marketplace.json")),
-        },
-        [join(root, manifestPath("demo"))]: {
-          stdout: passing(
-            join(root, "plugins/demo/.claude-plugin/plugin.json"),
-          ),
-        },
-      }),
+      {
+        marketplace: passing("marketplace.json"),
+        demo: passing("plugin.json"),
+      },
       async (root, claude) => {
         const log = spyOn(console, "log").mockImplementation(() => undefined);
 
@@ -455,15 +446,12 @@ describe("main", () => {
 
   test("prints each problem as a GitHub annotation and exits 1", async () => {
     await withFakeClaude(
-      (root) => ({
-        [join(root, MARKETPLACE)]: {
-          stdout: passing(join(root, ".claude-plugin/marketplace.json")),
-        },
-        [join(root, manifestPath("demo"))]: {
+      {
+        marketplace: passing("marketplace.json"),
+        demo: {
           stdout: JSON.stringify({
-            manifest: {
-              file: join(root, "plugins/demo/.claude-plugin/plugin.json"),
-              errors: [],
+            manifest: fileReport({
+              file: `${DIRECTORY}/.claude-plugin/plugin.json`,
               warnings: [
                 MISSING_VERSION,
                 {
@@ -472,11 +460,11 @@ describe("main", () => {
                     "Unknown field 'bogus'. Claude Code ignores it at load time.",
                 },
               ],
-            },
+            }),
             contents: [],
           }),
         },
-      }),
+      },
       async (root, claude) => {
         const error = spyOn(console, "error").mockImplementation(
           () => undefined,
@@ -511,6 +499,18 @@ describe("main", () => {
     }
   });
 });
+
+/** A hooks.json that runs one command on this event. */
+const hooksOn = (event: string): string =>
+  JSON.stringify(
+    {
+      hooks: {
+        [event]: [{ hooks: [{ type: "command", command: "echo ready" }] }],
+      },
+    },
+    null,
+    2,
+  );
 
 // The real CLI pins the report's shape. CI installs a pinned release
 // (.github/scripts/install-claude-code.sh), so these tests fail there
@@ -581,6 +581,40 @@ describe.skipIf(realClaude === null && !requiresRealClaude)(
         ].entries()) {
           expect(problems[index]?.message).toMatch(start);
         }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    test("validates a hook file a symlink shares as install copies it, and names the target", async () => {
+      const root = await tempRepo({
+        ".claude-plugin/marketplace.json": MARKETPLACE_JSON,
+        "plugins/demo/.claude-plugin/plugin.json": JSON.stringify({
+          name: "demo",
+          description: "Prunes.",
+          author: { name: "Acme Books" },
+        }),
+        "shared/hooks.json": hooksOn("SessionStart"),
+        "shared/broken-hooks.json": hooksOn("NotAnEvent"),
+      });
+      const link = join(root, "plugins/demo/hooks/hooks.json");
+
+      try {
+        await mkdir(dirname(link));
+        await symlink("../../../shared/hooks.json", link);
+
+        expect(
+          (await validateWithClaude(root, realClaudePath())).problems,
+        ).toEqual([]);
+
+        await rm(link);
+        await symlink("../../../shared/broken-hooks.json", link);
+
+        expect(
+          (await validateWithClaude(root, realClaudePath())).problems.map(
+            ({ file, line }) => [file, line],
+          ),
+        ).toEqual([["shared/broken-hooks.json", 2]]);
       } finally {
         await rm(root, { recursive: true, force: true });
       }
