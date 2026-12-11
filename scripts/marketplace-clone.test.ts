@@ -20,7 +20,9 @@ const DOES_NOT_EXIST =
 const REPEATED =
   "Links that lead to the same directories repeat them in the copy: link to each directory once.";
 const OMITTED =
-  "a directory that holds the link or that install is already copying, so install leaves the link out of plugins/demo. Link to the files the plugin needs.";
+  "a directory that holds the link or that install is already copying, so an install that copies links leaves the link out of plugins/demo. Link to the files the plugin needs.";
+const STRANDED =
+  "which install leaves out of plugins/demo, so the installed link leads nowhere. Link to a file install keeps.";
 
 /**
  * A plugin with each kind of link install meets in a checkout and a clone
@@ -172,6 +174,7 @@ describe("validateLinkTargets", () => {
           file: "plugins/demo/gone.md",
           message: `links to ../../shared/gone.md, ${DOES_NOT_EXIST}`,
         },
+        { file: "plugins/demo/loop", message: `links to ., ${OMITTED}` },
         {
           file: "plugins/demo/outside.md",
           message: `links to ${join(outside, "x.md")}, ${NOT_IN_CLONE}`,
@@ -180,6 +183,10 @@ describe("validateLinkTargets", () => {
         {
           file: "plugins/demo/secret.md",
           message: `links to ../../ignored/secret.md, ${NOT_IN_CLONE}`,
+        },
+        {
+          file: "plugins/demo/state.md",
+          message: `links to .in_use/state.md, ${STRANDED}`,
         },
         { file: "plugins/demo/up", message: `links to ../.., ${OMITTED}` },
         {
@@ -190,6 +197,7 @@ describe("validateLinkTargets", () => {
           file: "shared/hooks/broken.md",
           message: `links to gone.md, ${DOES_NOT_EXIST}`,
         },
+        { file: "shared/hooks/inner/back", message: `links to .., ${OMITTED}` },
         { file: "shared/hooks/up2", message: `links to .., ${OMITTED}` },
       ]);
     });

@@ -6,7 +6,7 @@ import { join, posix } from "node:path";
 import { type Node, parseTree } from "jsonc-parser";
 
 import { type Finding, lineAt, type Annotation } from "./workflow-command";
-import { locatedLinkTargets, readsDestinationAt } from "./markdown-links";
+import { locatedLinkTargets, readDestinationsAt } from "./markdown-links";
 import { isShellScript } from "./shell-scripts";
 import { unquoteSkillVariables } from "./skill-variables";
 import { readTypeScript } from "./typescript-source";
@@ -280,14 +280,14 @@ function markdownReferences(source: string, directory: string): Reference[] {
       .filter(({ index }) => index === undefined)
       .map(({ written }) => written),
   );
-  // Each confirmation parses the file again, so it runs last.
-  const fromPattern = matched.filter(
+  const candidates = matched.filter(
     ({ index, written, label }) =>
       !placedIndexes.has(index) &&
       (label !== undefined || unplacedTargets.has(written)) &&
-      isLocalPath(written) &&
-      readsDestinationAt(source, index, label),
+      isLocalPath(written),
   );
+  const confirmed = readDestinationsAt(source, candidates);
+  const fromPattern = candidates.filter(({ index }) => confirmed.has(index));
   const unplaced = parsed.filter(
     ({ index, written }) =>
       index === undefined &&

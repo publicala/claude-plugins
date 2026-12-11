@@ -167,10 +167,11 @@ describe("findEscapingPaths", () => {
     ).toEqual(["undefined reads ../../../../shared/x.md"]);
   });
 
-  test("reads many unused URL definitions without parsing the file for each", () => {
-    const definitions = Array.from(
-      { length: 5000 },
-      (_, index) => `[link-${index}]: https://example.com/notes/${index}.md`,
+  test("reads many unused definitions with one parse", () => {
+    const definitions = Array.from({ length: 5000 }, (_, index) =>
+      index % 2 === 0
+        ? `[link-${index}]: ./notes/${index}.md`
+        : `[link-${index}]: https://example.com/notes/${index}.md`,
     );
     const started = performance.now();
 

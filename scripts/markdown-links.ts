@@ -19,28 +19,53 @@ export function linkTargets(text: string): string[] {
   return targets;
 }
 
+/** A place the source may write a destination, for the parser to confirm. */
+export interface DestinationProbe {
+  index: number;
+  // Where the source writes a definition's label.
+  label?: [number, number] | undefined;
+}
+
 /**
- * Whether the parser reads the destination written at the index: as a
- * link's, or as the definition whose label the source writes at the
- * given range. A copy in a code example reads as text.
+ * The indexes of the probes the parser reads a destination at: a link's,
+ * or the definition whose label the source writes at the probe's range.
+ * A copy in a code example reads as text. One parse reads every probe.
  */
-export function readsDestinationAt(
+export function readDestinationsAt(
   text: string,
-  index: number,
-  label?: [number, number],
-): boolean {
-  // A mark at the index starts the destination the parser reads there.
-  const marked = `${text.slice(0, index)}\uE002${text.slice(index)}`;
-
-  // A label of its own reads this definition past an earlier one with the
-  // same label, and a link to it before the text reads it where no block
-  // the text leaves open takes the link in.
+  probes: DestinationProbe[],
+): Set<number> {
+  // A numbered mark at each index starts the destination the parser reads
+  // there. A definition gets a numbered label of its own, which reads it
+  // past an earlier one with the same label, and a link to that label
+  // before the text reads it where no block the text leaves open takes
+  // the link in.
+  const edits = probes
+    .flatMap(({ index, label }, number) => [
+      { start: index, end: index, mark: `\uE002${number}\uE004` },
+      ...(label === undefined
+        ? []
+        : [{ start: label[0], end: label[1], mark: `\uE003${number}\uE004` }]),
+    ])
+    .toSorted((a, b) => a.start - b.start);
+  const marked = edits.reduceRight(
+    (source, { start, end, mark }) =>
+      `${source.slice(0, start)}${mark}${source.slice(end)}`,
+    text,
+  );
+  const links = probes.flatMap(({ label }, number) =>
+    label === undefined ? [] : [`[\uE003${number}\uE004]`],
+  );
   const probed =
-    label === undefined
-      ? marked
-      : `[\uE003]\n\n${marked.slice(0, label[0])}\uE003${marked.slice(label[1])}`;
+    links.length === 0 ? marked : `${links.join("\n")}\n\n${marked}`;
 
-  return linkTargets(probed).some((target) => target.startsWith("\uE002"));
+  return new Set(
+    linkTargets(probed).flatMap((target) => {
+      const number = /^\uE002(\d+)\uE004/.exec(target)?.[1];
+
+      return number === undefined ? [] : (probes[Number(number)]?.index ?? []);
+    }),
+  );
 }
 
 /**

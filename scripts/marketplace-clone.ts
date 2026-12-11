@@ -29,8 +29,10 @@ import type { Annotation } from "./workflow-command";
 interface LinkProblem {
   file: string;
   plugin: string;
-  // unfollowed: a clone can't follow it. omitted: install leaves it out.
-  kind: "unfollowed" | "omitted";
+  // unfollowed: a clone can't follow it. omitted: an install that copies
+  // links leaves it out. stranded: install keeps it but leaves out its
+  // target.
+  kind: "unfollowed" | "omitted" | "stranded";
 }
 
 /** The most a staged copy may write. */
@@ -185,6 +187,10 @@ function realPathWithin(directory: string, path: string): string | undefined {
  * following: install leaves those out. The copy also leaves out a link
  * that leads nowhere, and the names Claude Code keeps for its own records
  * at the plugin's root.
+ *
+ * Claude Code can also install a plugin with a copy of each link's
+ * target, so a link to a directory that holds it fails even where it
+ * stays a link.
  */
 function copyAsInstalled(
   clone: string,
@@ -194,6 +200,7 @@ function copyAsInstalled(
 ): LinkProblem[] {
   const pluginRoot = join(clone, plugin);
   const problems: LinkProblem[] = [];
+  const kept: { file: string; copy: string }[] = [];
 
   const copyLink = (
     root: string,
@@ -213,19 +220,24 @@ function copyAsInstalled(
       return;
     }
 
+    // A link back to a directory the copy is in or is following would
+    // copy forever.
+    const loops = isWithin(real, directory) || followed.includes(real);
+
+    if (loops) {
+      problems.push({ file, plugin, kind: "omitted" });
+    }
+
     // Install resolves a link as the system does, and keeps one inside the
     // directory it copies with the path to its target.
     if (isWithin(root, real)) {
       symlinkSync(relative(directory, real) || ".", copy);
+      kept.push({ file, copy });
 
       return;
     }
 
-    // A link back to a directory the copy is in or is following would
-    // copy forever.
-    if (isWithin(real, directory) || followed.includes(real)) {
-      problems.push({ file, plugin, kind: "omitted" });
-
+    if (loops) {
       return;
     }
 
@@ -266,6 +278,13 @@ function copyAsInstalled(
   };
 
   copyTree(pluginRoot, pluginRoot, destination, []);
+
+  // A kept link leads nowhere once install leaves its target out.
+  for (const { file, copy } of kept) {
+    if (!existsSync(copy)) {
+      problems.push({ file, plugin, kind: "stranded" });
+    }
+  }
 
   return problems;
 }
@@ -405,7 +424,11 @@ function linkMessage(root: string, { file, plugin, kind }: LinkProblem) {
   const link = `links to ${readlinkSync(join(root, file))}`;
 
   if (kind === "omitted") {
-    return `${link}, a directory that holds the link or that install is already copying, so install leaves the link out of ${plugin}. Link to the files the plugin needs.`;
+    return `${link}, a directory that holds the link or that install is already copying, so an install that copies links leaves the link out of ${plugin}. Link to the files the plugin needs.`;
+  }
+
+  if (kind === "stranded") {
+    return `${link}, which install leaves out of ${plugin}, so the installed link leads nowhere. Link to a file install keeps.`;
   }
 
   return existsSync(join(root, file))
