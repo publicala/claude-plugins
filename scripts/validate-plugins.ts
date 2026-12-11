@@ -246,7 +246,18 @@ export function validateSkillLinks(path: string, text: string): Finding[] {
     reported.add(index ?? target);
 
     const destination = target.split("#")[0] ?? "";
-    const resolved = posix.join(skillDirectory, destination);
+    const resolved = posix.join(
+      destination.startsWith("${CLAUDE_PLUGIN_ROOT}")
+        ? pluginRoot
+        : skillDirectory,
+      destination.replace(SKILL_VARIABLE, ""),
+    );
+
+    // plugin-paths reports a path above the plugin root, with its fix.
+    if (posix.relative(pluginRoot, resolved).startsWith("..")) {
+      return [];
+    }
+
     const fromSkill = posix.relative(skillDirectory, resolved);
     const written = SKILL_VARIABLE.test(destination)
       ? destination

@@ -291,6 +291,15 @@ describe("validateSkillLinks", () => {
     ]);
   });
 
+  test("leaves a link above the plugin root to the plugin-paths check", () => {
+    expect(
+      validateSkillLinks(
+        AUDIT,
+        "Read [x](../../../shared/x.md) and [y](${CLAUDE_PLUGIN_ROOT}/../shared/y.md).",
+      ),
+    ).toEqual([]);
+  });
+
   test("leaves urls, anchors and links in code alone", () => {
     const text = [
       "See [the docs](https://code.claude.com/docs/en/skills) and [Step 2](#step-2).",
@@ -665,22 +674,23 @@ const COMPLIANT_SKILL = [
   "",
 ].join("\n");
 
-const COMPLIANT_MARKETPLACE = JSON.stringify(
-  {
-    name: "acme-books",
-    plugins: [
-      {
-        name: "demo",
-        description: "Prunes.",
-        source: "./plugins/demo",
-        homepage:
-          "https://github.com/publicala/claude-plugins/tree/main/plugins/demo",
-      },
-    ],
-  },
-  null,
-  2,
-);
+/** A marketplace that lists each plugin by its name and description. */
+const marketplaceOf = (...plugins: [string, string][]): string =>
+  JSON.stringify(
+    {
+      name: "acme-books",
+      plugins: plugins.map(([name, description]) => ({
+        name,
+        description,
+        source: `./plugins/${name}`,
+        homepage: `https://github.com/publicala/claude-plugins/tree/main/plugins/${name}`,
+      })),
+    },
+    null,
+    2,
+  );
+
+const COMPLIANT_MARKETPLACE = marketplaceOf(["demo", "Prunes."]);
 
 const COMPLIANT: Record<string, string> = {
   "README.md": "See [the demo plugin](plugins/demo).\n",
@@ -779,6 +789,67 @@ describe("validatePlugins", () => {
         line: 11,
         message:
           "${CLAUDE_PLUGIN_ROOT}/scripts/prune.ts resolves to plugins/demo/scripts/prune.ts, which does not exist. Fix the path or restore the file.",
+      },
+    ]);
+  });
+
+  test("flags a missing ${CLAUDE_PLUGIN_ROOT} or ${CLAUDE_SKILL_DIR} path in a SKILL.md", async () => {
+    expect(
+      await problemsIn({
+        "plugins/demo/skills/audit/SKILL.md": `${COMPLIANT_SKILL}\nRead \`\${CLAUDE_PLUGIN_ROOT}/references/missing.md\` and \`\${CLAUDE_SKILL_DIR}/missing.md\`.\n`,
+      }),
+    ).toEqual([
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "${CLAUDE_PLUGIN_ROOT}/references/missing.md resolves to plugins/demo/references/missing.md, which does not exist. Fix the path or restore the file.",
+      },
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "${CLAUDE_SKILL_DIR}/missing.md resolves to plugins/demo/skills/audit/missing.md, which does not exist. Fix the path or restore the file.",
+      },
+    ]);
+  });
+
+  test("flags a SKILL.md link to another skill, whether or not it exists", async () => {
+    expect(
+      await problemsIn({
+        "plugins/demo/skills/audit/SKILL.md": `${COMPLIANT_SKILL}\nThen follow [zzz](../zzz/SKILL.md).\n`,
+      }),
+    ).toEqual([
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "links to ../zzz/SKILL.md. An agent reads the skill and never follows a link: write `${CLAUDE_PLUGIN_ROOT}/skills/zzz/SKILL.md` in backticks. Claude Code resolves the path when it loads the skill.",
+      },
+    ]);
+  });
+
+  test("flags a SKILL.md link above the plugin root once, with the fix that works there", async () => {
+    expect(
+      await problemsIn({
+        ".claude-plugin/marketplace.json": marketplaceOf(
+          ["demo", "Prunes."],
+          ["shared", "Shares."],
+        ),
+        "plugins/shared/.claude-plugin/plugin.json": JSON.stringify(
+          { name: "shared", description: "Shares." },
+          null,
+          2,
+        ),
+        "plugins/shared/x.md": "# X\n",
+        "plugins/demo/skills/audit/SKILL.md": `${COMPLIANT_SKILL}\nRead [x](../../../shared/x.md).\n`,
+      }),
+    ).toEqual([
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "reads ../../../shared/x.md, which resolves to plugins/shared/x.md, outside plugins/demo/. Install copies the plugin alone, so the path breaks for users. Move the file into the plugin, or commit a symlink inside the plugin that points at it.",
       },
     ]);
   });
