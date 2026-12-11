@@ -252,34 +252,39 @@ export function validateSkillLinks(path: string, text: string): Finding[] {
         : skillDirectory,
       destination.replace(SKILL_VARIABLE, ""),
     );
-
-    // plugin-paths reports a path above the plugin root, with its fix.
-    if (posix.relative(pluginRoot, resolved).startsWith("..")) {
-      return [];
-    }
-
+    const fromPlugin = posix.relative(pluginRoot, resolved);
     const fromSkill = posix.relative(skillDirectory, resolved);
     const written = SKILL_VARIABLE.test(destination)
       ? destination
       : fromSkill.startsWith("..")
-        ? `\${CLAUDE_PLUGIN_ROOT}/${posix.relative(pluginRoot, resolved)}`
+        ? `\${CLAUDE_PLUGIN_ROOT}/${fromPlugin}`
         : `\${CLAUDE_SKILL_DIR}/${fromSkill}`;
+
+    // A file above the plugin root has no path in an install until it
+    // moves into the plugin.
+    const isAbovePlugin = fromPlugin.startsWith("..");
+    const named = isAbovePlugin
+      ? "its path from `${CLAUDE_PLUGIN_ROOT}`"
+      : `\`${written}\``;
+    const move = isAbovePlugin
+      ? ` It resolves to ${resolved}, outside ${pluginRoot}/. Install copies the plugin alone: move the file into the plugin, or commit a symlink inside it that points at the file.`
+      : "";
 
     const label =
       index === undefined
         ? undefined
-        : /^ {0,3}\[([^\]]+)\]:\s*<?$/.exec(
+        : /^[ \t>]*\[([^\]]+)\]:\s*<?$/.exec(
             text.slice(text.lastIndexOf("\n", index - 1) + 1, index),
           )?.[1];
     const repair =
       label === undefined
-        ? `write \`${written}\` in backticks`
-        : `replace every use of [${label}] with \`${written}\` in backticks, and delete this definition`;
+        ? `write ${named} in backticks`
+        : `replace every use of [${label}] with ${named} in backticks, and delete this definition`;
 
     return [
       {
         line: index === undefined ? undefined : lineAt(text, index),
-        message: `${label === undefined ? "links" : `defines [${label}] as a link`} to ${target}. An agent reads the skill and never follows a link: ${repair}. Claude Code resolves the path when it loads the skill.`,
+        message: `${label === undefined ? "links" : `defines [${label}] as a link`} to ${target}.${move} An agent reads the skill and never follows a link: ${repair}. Claude Code resolves the path when it loads the skill.`,
       },
     ];
   });

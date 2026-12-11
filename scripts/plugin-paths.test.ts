@@ -59,6 +59,23 @@ describe("findEscapingPaths", () => {
     ]);
   });
 
+  test("reads a link definition that a list item or a quote indents", () => {
+    expect(
+      escapes("plugins/demo/references/guide.md", [
+        "- Read [the notes][notes].",
+        "",
+        "    [notes]: ../../shared/notes.md",
+        "",
+        "> See [the tasks][tasks].",
+        ">",
+        "> [tasks]: ../../shared/tasks.md",
+      ]),
+    ).toEqual([
+      "3 reads ../../shared/notes.md",
+      "7 reads ../../shared/tasks.md",
+    ]);
+  });
+
   test("reads module specifiers and paths built on the file's directory in code, never a string of data", () => {
     expect(
       escapes(BUILD, [

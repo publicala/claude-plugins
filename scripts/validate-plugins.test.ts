@@ -291,13 +291,31 @@ describe("validateSkillLinks", () => {
     ]);
   });
 
-  test("leaves a link above the plugin root to the plugin-paths check", () => {
-    expect(
-      validateSkillLinks(
-        AUDIT,
-        "Read [x](../../../shared/x.md) and [y](${CLAUDE_PLUGIN_ROOT}/../shared/y.md).",
-      ),
-    ).toEqual([]);
+  test("names the move into the plugin for a link above its root, in a list's definition too", () => {
+    const text = [
+      "Read [x](../../../shared/x.md) and [y](${CLAUDE_PLUGIN_ROOT}/../shared/y.md).",
+      "",
+      "- Then [z][z].",
+      "",
+      "    [z]: ../../../shared/z.md",
+    ].join("\n");
+    const outside =
+      "outside plugins/bonsai/. Install copies the plugin alone: move the file into the plugin, or commit a symlink inside it that points at the file.";
+
+    expect(validateSkillLinks(AUDIT, text)).toEqual([
+      {
+        line: 1,
+        message: `links to ../../../shared/x.md. It resolves to plugins/shared/x.md, ${outside} An agent reads the skill and never follows a link: write its path from \`\${CLAUDE_PLUGIN_ROOT}\` in backticks. Claude Code resolves the path when it loads the skill.`,
+      },
+      {
+        line: 1,
+        message: `links to \${CLAUDE_PLUGIN_ROOT}/../shared/y.md. It resolves to plugins/shared/y.md, ${outside} An agent reads the skill and never follows a link: write its path from \`\${CLAUDE_PLUGIN_ROOT}\` in backticks. Claude Code resolves the path when it loads the skill.`,
+      },
+      {
+        line: 5,
+        message: `defines [z] as a link to ../../../shared/z.md. It resolves to plugins/shared/z.md, ${outside} An agent reads the skill and never follows a link: replace every use of [z] with its path from \`\${CLAUDE_PLUGIN_ROOT}\` in backticks, and delete this definition. Claude Code resolves the path when it loads the skill.`,
+      },
+    ]);
   });
 
   test("leaves urls, anchors and links in code alone", () => {
@@ -829,7 +847,7 @@ describe("validatePlugins", () => {
     ]);
   });
 
-  test("flags a SKILL.md link above the plugin root once, with the fix that works there", async () => {
+  test("flags a SKILL.md link above the plugin root, with a repair that moves the file in", async () => {
     expect(
       await problemsIn({
         ".claude-plugin/marketplace.json": marketplaceOf(
@@ -845,6 +863,12 @@ describe("validatePlugins", () => {
         "plugins/demo/skills/audit/SKILL.md": `${COMPLIANT_SKILL}\nRead [x](../../../shared/x.md).\n`,
       }),
     ).toEqual([
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "links to ../../../shared/x.md. It resolves to plugins/shared/x.md, outside plugins/demo/. Install copies the plugin alone: move the file into the plugin, or commit a symlink inside it that points at the file. An agent reads the skill and never follows a link: write its path from `${CLAUDE_PLUGIN_ROOT}` in backticks. Claude Code resolves the path when it loads the skill.",
+      },
       {
         file: "plugins/demo/skills/audit/SKILL.md",
         line: 10,

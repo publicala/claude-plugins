@@ -30,8 +30,9 @@ const SCRIPT_DIRECTORY_PATH = new RegExp(
 // line where it was.
 const SHELL_COMMENT = /^[ \t]*#.*$/gm;
 
-// A Markdown link or image destination, inline or in a definition.
-const LINK_DESTINATION = /(?:\]\(\s*<?|^ {0,3}\[[^\]]+\]:\s*<?)([^\s)>]+)/gm;
+// A Markdown link or image destination, inline or in a definition, which
+// a list item or a quote can indent.
+const LINK_DESTINATION = /(?:\]\(\s*<?|^[ \t>]*\[[^\]]+\]:\s*<?)([^\s)>]+)/gm;
 
 // The plugin.json keys that hold component paths, per
 // https://code.claude.com/docs/en/plugins-reference#fields. Each takes a
