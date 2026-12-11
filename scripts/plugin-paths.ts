@@ -1,13 +1,12 @@
 // Install copies each plugin to a cache on its own, so a path that climbs
 // above the plugin's root reads nothing on a user's machine.
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
-import { join, posix, relative } from "node:path";
+import { lstatSync } from "node:fs";
+import { join, posix } from "node:path";
 
 import { type Node, parseTree } from "jsonc-parser";
 
 import { type Finding, lineAt, type Annotation } from "./workflow-command";
 import { locatedLinkTargets } from "./markdown-links";
-import { repoFiles, repoPaths } from "./repo-files";
 import { isShellScript } from "./shell-scripts";
 import { unquoteSkillVariables } from "./skill-variables";
 import { readTypeScript } from "./typescript-source";
@@ -460,49 +459,4 @@ export async function validatePluginPaths(
   );
 
   return problems.flat();
-}
-
-/**
- * Names each symlink in a plugin whose target a marketplace clone lacks:
- * a missing file, or one outside the files the repository carries. Install
- * copies the target in the link's place, so the plugin would ship without
- * it.
- */
-export function validateLinkTargets(root: string): Annotation[] {
-  const carried = repoFiles(root);
-  // A target's real path sits under the root's real path.
-  const realRoot = realpathSync(root);
-
-  return repoPaths(root, "plugins")
-    .filter((file) => lstatSync(join(root, file)).isSymbolicLink())
-    .flatMap((file) => {
-      const link = readlinkSync(join(root, file));
-      let target: string;
-
-      try {
-        target = relative(realRoot, realpathSync(join(root, file)));
-      } catch {
-        return [
-          {
-            file,
-            message: `links to ${link}, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.`,
-          },
-        ];
-      }
-
-      const isCarried =
-        !leavesDirectory(target) &&
-        carried.some(
-          (path) => path === target || path.startsWith(`${target}/`),
-        );
-
-      return isCarried
-        ? []
-        : [
-            {
-              file,
-              message: `links to ${link}, which resolves to ${target}, a file the repository does not commit, so a marketplace clone has none to copy in its place. Commit the target, or point the link at a committed file.`,
-            },
-          ];
-    });
 }

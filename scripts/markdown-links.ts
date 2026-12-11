@@ -20,10 +20,11 @@ export function linkTargets(text: string): string[] {
 }
 
 /**
- * Each link destination with the index where the source writes it. The
- * parser reports no positions, so every place a destination is written
- * gets a numbered tag, and the tag that comes back with a destination
- * names the place the parser read it, past any copy in a code example.
+ * Each link destination once, with the index where the source writes it.
+ * The parser reports no positions, so every place a destination is
+ * written gets a numbered tag, and the tag that comes back with a
+ * destination names the place the parser read it, past any copy in a
+ * code example. Links that share a definition share its place.
  */
 export function locatedLinkTargets(
   text: string,
@@ -64,11 +65,17 @@ export function locatedLinkTargets(
   );
 
   // A tag that changed what the parser reads leaves the lines unknown.
-  return targets.map((target, position) => ({
+  const located = targets.map((target, position) => ({
     target,
     index:
       tags.length === targets.length
         ? ordered[Number(tags[position])]?.start
         : undefined,
   }));
+
+  return [
+    ...new Map(
+      located.map((link) => [link.index ?? link.target, link]),
+    ).values(),
+  ];
 }

@@ -4,8 +4,8 @@
 // SKILL.md links to a bundled file, names one without its variable or
 // one that does not exist, or breaks a frontmatter rule, when a plugin's
 // manifests disagree with the tree, when a plugin file reads a path
-// above the plugin's root, or when a plugin symlink points at a file the
-// repository does not commit.
+// above the plugin's root, or when a marketplace clone can't follow a
+// plugin symlink.
 import { existsSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 
@@ -22,11 +22,8 @@ import {
   validatePostinstall,
 } from "./plugin-manifests";
 import { locatedLinkTargets } from "./markdown-links";
-import {
-  leavesDirectory,
-  validateLinkTargets,
-  validatePluginPaths,
-} from "./plugin-paths";
+import { validateLinkTargets } from "./marketplace-clone";
+import { leavesDirectory, validatePluginPaths } from "./plugin-paths";
 import { repoFiles } from "./repo-files";
 import { unquoteSkillVariables } from "./skill-variables";
 
@@ -510,7 +507,7 @@ export async function validatePlugins(root: string): Promise<{
       ...validateMarketplace(root, plugins),
       ...validatePostinstall(root, files),
       ...(await validatePluginPaths(root, files)),
-      ...validateLinkTargets(root),
+      ...(await validateLinkTargets(root)),
     ],
   };
 }

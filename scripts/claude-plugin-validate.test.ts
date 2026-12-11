@@ -614,10 +614,10 @@ describe.skipIf(realClaude === null && !requiresRealClaude)(
       }
     });
 
-    test("validates a hook file a symlink shares as install copies it, and names the target", async () => {
+    test("validates a plugin.json and a hook file that symlinks share as install copies them, and names the target", async () => {
       const root = await tempRepo({
         ".claude-plugin/marketplace.json": MARKETPLACE_JSON,
-        "plugins/demo/.claude-plugin/plugin.json": JSON.stringify({
+        "shared/demo-plugin.json": JSON.stringify({
           name: "demo",
           description: "Prunes.",
           author: { name: "Acme Books" },
@@ -628,6 +628,13 @@ describe.skipIf(realClaude === null && !requiresRealClaude)(
       const link = join(root, "plugins/demo/hooks/hooks.json");
 
       try {
+        await mkdir(join(root, "plugins/demo/.claude-plugin"), {
+          recursive: true,
+        });
+        await symlink(
+          "../../../shared/demo-plugin.json",
+          join(root, "plugins/demo/.claude-plugin/plugin.json"),
+        );
         await mkdir(dirname(link));
         await symlink("../../../shared/hooks.json", link);
 

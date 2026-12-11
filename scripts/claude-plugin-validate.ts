@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 
-// Runs `claude plugin validate` on the marketplace and on every plugin as
-// install copies it, and fails on each error and warning it reports except
-// one: plugin.json carries no version, as CLAUDE.md asks.
-import { cpSync, readFileSync, realpathSync } from "node:fs";
+// Runs `claude plugin validate` on the marketplace and every plugin as
+// install copies them, and fails on each error and warning it reports
+// except one: plugin.json carries no version, as CLAUDE.md asks.
+import { readFileSync, realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, posix, relative } from "node:path";
+import { join, relative } from "node:path";
 
 import {
   lineOfPath,
@@ -14,7 +14,7 @@ import {
   manifestPath,
   pluginNames,
 } from "./plugin-manifests";
-import { repoFiles } from "./repo-files";
+import { copyAsInstalled, writeClone } from "./marketplace-clone";
 import { type Annotation, errorAnnotation } from "./workflow-command";
 
 const ROOT = join(import.meta.dir, "..");
@@ -165,16 +165,11 @@ async function run(
   return { stdout, stderr, exitCode };
 }
 
-/** A manifest to validate, and the way back to the repository's files. */
-interface Target {
-  manifest: string;
-  repoPath: (file: string) => string;
-}
-
-async function validateTarget(
+async function validateManifest(
   claude: string,
   cwd: string,
-  { manifest, repoPath }: Target,
+  manifest: string,
+  repoPath: (file: string) => string,
 ): Promise<Annotation[]> {
   const { stdout, stderr, exitCode } = await run(
     [claude, "plugin", "validate", "--json", manifest],
@@ -205,74 +200,51 @@ async function validateTarget(
 }
 
 /**
- * Copies a plugin's files the way install does, each symlink replaced by
- * a copy of its target, and names the plugin's manifest in the copy. A
- * finding on a copied file lands on the file the symlink points at.
- */
-function stagePlugin(
-  root: string,
-  files: string[],
-  name: string,
-  stage: string,
-): Target {
-  const pluginRoot = `plugins/${name}`;
-  const copy = join(stage, name);
-
-  const pluginFiles = files.filter((file) => file.startsWith(`${pluginRoot}/`));
-
-  for (const path of pluginFiles) {
-    cpSync(join(root, path), join(copy, posix.relative(pluginRoot, path)), {
-      dereference: true,
-      recursive: true,
-    });
-  }
-
-  return {
-    manifest: join(copy, posix.relative(pluginRoot, manifestPath(name))),
-    repoPath: (file) => {
-      const inPlugin = join(pluginRoot, relative(copy, file));
-
-      // A file the plugin lacks, such as a component the CLI expected, keeps
-      // its path in the plugin.
-      try {
-        return relative(root, realpathSync(join(root, inPlugin)));
-      } catch {
-        return inPlugin;
-      }
-    },
-  };
-}
-
-/**
- * Validates the marketplace manifest in place, and each plugin's
- * plugin.json in a copy laid out as install lays it out. Given a
- * directory, the CLI validates a marketplace.json over a plugin.json, so
- * each run names its manifest.
+ * Validates the marketplace manifest and each plugin's plugin.json in a
+ * copy laid out as install lays it out, from the files a marketplace
+ * clone holds. Given a directory, the CLI validates a marketplace.json
+ * over a plugin.json, so each run names its manifest.
  */
 export async function validateWithClaude(
   root: string,
   claude: string,
 ): Promise<{ plugins: number; problems: Annotation[] }> {
-  // A report names each file under the path the CLI was given. Real paths
-  // keep those under the root and the stage, whether or not the CLI
-  // resolves links.
-  const realRoot = realpathSync(root);
-  const files = repoFiles(realRoot);
-  const plugins = pluginNames(files);
-  const stage = realpathSync(
+  // A report names each file under the path the CLI was given, so the
+  // work directory's real path keeps them under it.
+  const work = realpathSync(
     await mkdtemp(join(tmpdir(), "claude-plugin-validate-")),
   );
+  const clone = join(work, "clone");
+  const installed = join(work, "installed");
 
   try {
-    const targets: Target[] = [
-      {
-        manifest: join(realRoot, MARKETPLACE),
-        repoPath: (file) => relative(realRoot, file),
-      },
-      ...plugins.map((name) => stagePlugin(realRoot, files, name, stage)),
-    ];
+    const plugins = pluginNames(writeClone(root, clone));
+
+    for (const directory of [".claude-plugin", "plugins"]) {
+      copyAsInstalled(
+        clone,
+        join(clone, directory),
+        join(installed, directory),
+      );
+    }
+
+    // A finding on a copied file lands on the file its symlink points at. A
+    // file the copy lacks, such as a component the CLI expected, keeps its
+    // own path.
+    const repoPath = (file: string): string => {
+      const path = relative(installed, file);
+
+      try {
+        return relative(clone, realpathSync(join(clone, path)));
+      } catch {
+        return path;
+      }
+    };
     const problems = await Promise.all(
-      targets.map((target) => validateTarget(claude, realRoot, target)),
+      [MARKETPLACE, ...plugins.map((name) => manifestPath(name))].map(
+        (manifest) =>
+          validateManifest(claude, root, join(installed, manifest), repoPath),
+      ),
     );
 
     return {
@@ -285,7 +257,7 @@ export async function validateWithClaude(
         ),
     };
   } finally {
-    await rm(stage, { recursive: true, force: true });
+    await rm(work, { recursive: true, force: true });
   }
 }
 
