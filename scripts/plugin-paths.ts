@@ -6,7 +6,7 @@ import { join, posix } from "node:path";
 import { type Node, parseTree } from "jsonc-parser";
 
 import { type Finding, lineAt, type Annotation } from "./workflow-command";
-import { definedTargets, locatedLinkTargets } from "./markdown-links";
+import { locatedLinkTargets, readsDestinationAt } from "./markdown-links";
 import { isShellScript } from "./shell-scripts";
 import { unquoteSkillVariables } from "./skill-variables";
 import { readTypeScript } from "./typescript-source";
@@ -262,8 +262,9 @@ function markdownReferences(source: string, directory: string): Reference[] {
   }));
   // The parser's reading of a destination wins over the pattern's. The
   // pattern adds the line of a destination the parser reads but can't
-  // place, and a top-level definition no link uses that the parser reads
-  // as one. Any other match is no link, such as an example in code.
+  // place, and a top-level definition no link uses, once the parser
+  // confirms the match. Any other match is no link, such as an example in
+  // code.
   const placed = parsed.filter(({ index }) => index !== undefined);
   const placedIndexes = new Set(placed.map(({ index }) => index));
   const unplacedTargets = new Set(
@@ -271,17 +272,11 @@ function markdownReferences(source: string, directory: string): Reference[] {
       .filter(({ index }) => index === undefined)
       .map(({ written }) => written),
   );
-  const unplacedMatches = matched.filter(
-    ({ index }) => !placedIndexes.has(index),
-  );
-  const defined = definedTargets(
-    source,
-    unplacedMatches.flatMap(({ label }) => label ?? []),
-  );
-  const fromPattern = unplacedMatches.filter(
-    ({ written, label }) =>
-      unplacedTargets.has(written) ||
-      (label !== undefined && defined.has(written)),
+  const fromPattern = matched.filter(
+    ({ index, written, label }) =>
+      !placedIndexes.has(index) &&
+      (label !== undefined || unplacedTargets.has(written)) &&
+      readsDestinationAt(source, index, label),
   );
   const unplaced = parsed.filter(
     ({ index, written }) =>

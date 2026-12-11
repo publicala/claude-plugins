@@ -20,22 +20,22 @@ export function linkTargets(text: string): string[] {
 }
 
 /**
- * The destinations the parser reads for these definition labels, such as
- * a definition no link uses. A label written in a code example defines
- * nothing, so it adds none.
+ * Whether the parser reads the destination written at the index: as a
+ * link's, or as the definition of the label it is given. A copy in a code
+ * example reads as text.
  */
-export function definedTargets(text: string, labels: string[]): Set<string> {
-  if (labels.length === 0) {
-    return new Set();
-  }
+export function readsDestinationAt(
+  text: string,
+  index: number,
+  label?: string,
+): boolean {
+  // A mark at the index starts the destination the parser reads there.
+  // A link to the label before the text reads its definition, and no
+  // block the text leaves open takes that link in.
+  const probe = label === undefined ? "" : `[${label}]\n\n`;
+  const marked = `${probe}${text.slice(0, index)}\uE002${text.slice(index)}`;
 
-  // A link to each label resolves as its definition does. Before the
-  // text, no block the text leaves open takes the links in.
-  const used = linkTargets(text).length;
-  const links = labels.map((label) => `[${label}]`).join("\n\n");
-  const targets = linkTargets(`${links}\n\n${text}`);
-
-  return new Set(targets.slice(0, targets.length - used));
+  return linkTargets(marked).some((target) => target.startsWith("\uE002"));
 }
 
 /**

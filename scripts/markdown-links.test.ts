@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  definedTargets,
   linkTargets,
   locatedLinkTargets,
+  readsDestinationAt,
 } from "./markdown-links";
 
 describe("linkTargets", () => {
@@ -37,18 +37,33 @@ describe("linkTargets", () => {
   });
 });
 
-describe("definedTargets", () => {
-  test("reads each label's definition, used or not, and none in code", () => {
-    expect(
-      definedTargets(
-        "See [the used one][used].\n\n[used]: used.md\n[spare]: <spare notes.md>\n\n- ```md\n  [example]: example.md\n  ```\n\n```md\nLeft open.\n",
-        ["used", "spare", "example", "missing"],
-      ),
-    ).toEqual(new Set(["used.md", "spare notes.md"]));
+describe("readsDestinationAt", () => {
+  const text = [
+    "Read [the notes](",
+    "  notes.md).",
+    "",
+    "[spare]: <spare notes.md>",
+    "[spare]: again.md",
+    "",
+    "> ```md",
+    "> Read [the notes](notes.md).",
+    "> [example]: example.md",
+    "> ```",
+    "",
+    "```md",
+    "Left open.",
+  ].join("\n");
+  const at = (written: string, from = 0) => text.indexOf(written, from);
+
+  test("reads a link's destination, and none in a code example", () => {
+    expect(readsDestinationAt(text, at("notes.md"))).toBe(true);
+    expect(readsDestinationAt(text, at("notes.md", at("> Read")))).toBe(false);
   });
 
-  test("reads nothing for no label", () => {
-    expect(definedTargets("[spare]: spare.md\n", [])).toEqual(new Set());
+  test("reads the definition the parser keeps for a label, used or not, and none in code", () => {
+    expect(readsDestinationAt(text, at("spare notes.md"), "spare")).toBe(true);
+    expect(readsDestinationAt(text, at("again.md"), "spare")).toBe(false);
+    expect(readsDestinationAt(text, at("example.md"), "example")).toBe(false);
   });
 });
 

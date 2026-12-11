@@ -154,6 +154,19 @@ describe("findEscapingPaths", () => {
     ).toEqual(["1 reads ../../../../shared/guide.md"]);
   });
 
+  test("names no line for a destination the parser can't place that a code example repeats", () => {
+    expect(
+      escapes(SKILL, [
+        "> Read [the notes](",
+        ">   ../../../../shared/x.md).",
+        "",
+        "> ```md",
+        "> Read [the notes](../../../../shared/x.md).",
+        "> ```",
+      ]),
+    ).toEqual(["undefined reads ../../../../shared/x.md"]);
+  });
+
   test("reads a definition two links share once", () => {
     expect(
       escapes(SKILL, [
