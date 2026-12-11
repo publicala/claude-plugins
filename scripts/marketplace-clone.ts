@@ -29,6 +29,9 @@ interface LinkProblem {
   kind: "unfollowed" | "omitted";
 }
 
+// The most files and directories the copy Claude Code reads may hold.
+const READ_LIMIT = 100_000;
+
 export interface StagedInstall {
   plugins: string[];
   clone: string;
@@ -178,12 +181,22 @@ function copyAsRead(
   root: string,
   source: string,
   destination: string,
+  budget: { left: number; limit: number },
   inside = new Map<string, string>(),
 ): void {
   const real = realPathWithin(root, source);
 
   if (real === undefined) {
     return;
+  }
+
+  budget.left -= 1;
+
+  // Links that repeat a directory at each level multiply the copy.
+  if (budget.left < 0) {
+    throw new Error(
+      `Copying the plugins as Claude Code reads them passed ${budget.limit} files and directories at ${relative(root, real) || "."}, because links to directories inside a plugin repeat the same directories. Link to each directory once.`,
+    );
   }
 
   const copyOfReal = inside.get(real);
@@ -207,6 +220,7 @@ function copyAsRead(
       root,
       join(real, entry),
       join(destination, entry),
+      budget,
       new Map([...inside, [real, destination]]),
     );
   }
@@ -234,20 +248,23 @@ export function stageInstall(root: string, work: string): StagedInstall {
 export function stageReadable(
   { plugins, clone, installed }: StagedInstall,
   work: string,
+  limit = READ_LIMIT,
 ): string {
   const readable = join(work, "readable");
+  const budget = { left: limit, limit };
 
   // Claude Code reads the marketplace in the clone, through any link.
   copyAsRead(
     clone,
     join(clone, ".claude-plugin"),
     join(readable, ".claude-plugin"),
+    budget,
   );
 
   for (const name of plugins) {
     const plugin = join(installed, "plugins", name);
 
-    copyAsRead(plugin, plugin, join(readable, "plugins", name));
+    copyAsRead(plugin, plugin, join(readable, "plugins", name), budget);
   }
 
   return readable;

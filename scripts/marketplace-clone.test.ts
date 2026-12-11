@@ -282,6 +282,24 @@ describe("stageInstall and stageReadable", () => {
       await rm(work, { recursive: true, force: true });
     }
   });
+
+  test("stops with the place where links repeat a directory past the limit", async () => {
+    const root = await tempRepo({ "plugins/demo/a/one.md": "# One\n" });
+    const work = realpathSync(await mkdtemp(join(tmpdir(), "work-")));
+
+    try {
+      await mkdir(join(root, "plugins/demo/b"));
+      await symlink("../a", join(root, "plugins/demo/b/first"));
+      await symlink("../a", join(root, "plugins/demo/b/second"));
+
+      expect(() => stageReadable(stageInstall(root, work), work, 6)).toThrow(
+        "Copying the plugins as Claude Code reads them passed 6 files and directories at a, because links to directories inside a plugin repeat the same directories. Link to each directory once.",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(work, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("writeClone", () => {
