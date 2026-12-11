@@ -217,6 +217,34 @@ describe("reportProblems", () => {
     }
   });
 
+  test("keeps the message without a line when the file is no file it can read", async () => {
+    const root = await tempRepo({ "plugins/demo/hooks/hooks.json/x": "" });
+
+    try {
+      expect(
+        reportProblems(
+          report(
+            null,
+            fileReport({
+              file: join(root, "plugins/demo/hooks/hooks.json"),
+              warnings: [{ path: "hooks", message: "Not a regular file." }],
+            }),
+          ),
+          (file) => relative(root, file),
+        ),
+      ).toEqual([
+        {
+          file: "plugins/demo/hooks/hooks.json",
+          line: undefined,
+          message:
+            "claude plugin validate reports a warning at hooks: Not a regular file.",
+        },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("leaves the plugin.json findings the marketplace repeats to the plugin's own run", () => {
     expect(
       reportProblems(
@@ -378,6 +406,30 @@ describe("validateWithClaude", () => {
           ["plugins/demo/.claude-plugin/plugin.json", 5],
           ["plugins/demo/.claude-plugin/plugin.json", 7],
           ["plugins/demo/hooks/hooks.json", undefined],
+        ]);
+      },
+    );
+  });
+
+  test("names a symlink in a plugin whose target is missing", async () => {
+    await withFakeClaude(
+      {
+        marketplace: passing("marketplace.json"),
+        demo: passing("plugin.json"),
+      },
+      async (root, claude) => {
+        await mkdir(join(root, "plugins/demo/hooks"));
+        await symlink(
+          "../../../shared/hooks.json",
+          join(root, "plugins/demo/hooks/hooks.json"),
+        );
+
+        expect((await validateWithClaude(root, claude)).problems).toEqual([
+          {
+            file: "plugins/demo/hooks/hooks.json",
+            message:
+              "links to ../../../shared/hooks.json, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.",
+          },
         ]);
       },
     );
