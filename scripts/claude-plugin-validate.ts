@@ -39,8 +39,9 @@ export interface ValidationReport {
 // this prefix. The plugin's own run reports them on its plugin.json.
 const MARKETPLACE_PLUGIN_PATH = /^plugins\[\d+\] plugin\.json → /;
 
-// A dotted key path into a JSON file, such as plugins.1.source.
-const JSON_KEY_PATH = /^[\w-]+(?:\.[\w-]+)*$/;
+// A key path into a JSON file, such as plugins.1.source or
+// plugins[1].source.
+const JSON_KEY_PATH = /^[\w-]+(?:\.[\w-]+|\[\d+\])*$/;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -111,6 +112,7 @@ function lineOfIssue(file: string, path: string): number | undefined {
   }
 
   const keys = path
+    .replaceAll(/\[(\d+)\]/g, ".$1")
     .split(".")
     .map((key) => (/^\d+$/.test(key) ? Number(key) : key));
 

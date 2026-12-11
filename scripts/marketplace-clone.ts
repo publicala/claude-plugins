@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 import { pluginNames } from "./plugin-manifests";
 import { leavesDirectory } from "./plugin-paths";
@@ -112,6 +112,7 @@ export function writeClone(
   limits = COPY_LIMITS,
 ): string[] {
   const paths = repoPaths(root);
+  const made = new Set<string>();
   const budget = new CopyBudget(limits, {
     copying: "the files a commit would carry",
     into: destination,
@@ -127,6 +128,16 @@ export function writeClone(
     // list, and the directory's own files follow it.
     if (stats.isDirectory()) {
       continue;
+    }
+
+    // Each directory the copy makes counts once, as each path does.
+    for (
+      let directory = dirname(copy);
+      directory !== destination && !made.has(directory);
+      directory = dirname(directory)
+    ) {
+      made.add(directory);
+      budget.count(directory);
     }
 
     budget.count(copy);
@@ -247,6 +258,16 @@ function copyAsInstalled(
 }
 
 /**
+ * Whether the path is in the plugin's bundle cache. A file system that
+ * ignores case reads the cache under any case, and so does the CLI.
+ */
+function isInBundleCache(plugin: string, path: string): boolean {
+  const [top] = relative(plugin, path).split(sep);
+
+  return top?.toLowerCase() === BUNDLE_CACHE;
+}
+
+/**
  * Copies an installed plugin as Claude Code reads it: it follows a link
  * that points inside the plugin, so the copy holds the target there. A
  * link back to a directory the copy is inside stays a link, so a path
@@ -262,10 +283,7 @@ function copyAsRead(
   inside = new Map<string, string>(),
 ): void {
   // Through a link in the cache, Claude Code could write outside the plugin.
-  if (
-    isWithin(join(root, BUNDLE_CACHE), source) &&
-    lstatSync(source).isSymbolicLink()
-  ) {
+  if (isInBundleCache(root, source) && lstatSync(source).isSymbolicLink()) {
     budget.count(destination);
     symlinkSync(readlinkSync(source), destination);
 

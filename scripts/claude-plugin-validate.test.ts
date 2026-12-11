@@ -188,7 +188,7 @@ describe("reportProblems", () => {
     }
   });
 
-  test("puts a missing key on the line of the nearest key above it", async () => {
+  test("puts a missing key on the line of the nearest key above it, and reads an index in brackets", async () => {
     const root = await tempRepo({
       ".claude-plugin/marketplace.json": MARKETPLACE_JSON,
     });
@@ -200,6 +200,7 @@ describe("reportProblems", () => {
             file: join(root, ".claude-plugin/marketplace.json"),
             errors: [
               { path: "plugins.0.version", message: "Invalid input" },
+              { path: "plugins[0].source", message: "Not a folder" },
               { path: "plugins[0] → source", message: "Invalid input" },
             ],
           }),
@@ -211,6 +212,12 @@ describe("reportProblems", () => {
           line: 8,
           message:
             "claude plugin validate reports an error at plugins.0.version: Invalid input",
+        },
+        {
+          file: ".claude-plugin/marketplace.json",
+          line: 11,
+          message:
+            "claude plugin validate reports an error at plugins[0].source: Not a folder",
         },
         {
           file: ".claude-plugin/marketplace.json",

@@ -17,6 +17,8 @@ const NOT_IN_CLONE =
   "which resolves in this checkout but not in a marketplace clone: the link, or one on its way, is absolute or reaches a file git does not carry. Install would have no file to copy in its place. Link to a committed file with a relative path.";
 const DOES_NOT_EXIST =
   "which does not exist, so install has no file to copy in its place. Restore the target or remove the link.";
+const REPEATED =
+  "Links that lead to the same directories repeat them in the copy: link to each directory once.";
 const OMITTED =
   "a directory that holds the link or that install is already copying, so install leaves the link out of plugins/demo. Link to the files the plugin needs.";
 
@@ -288,7 +290,31 @@ describe("stageInstall and stageReadable", () => {
     }
   });
 
-  test("stops with the place where links repeat a directory past the limit", async () => {
+  test("keeps a link in the bundle cache, under any case, for the CLI to report", async () => {
+    const root = await tempRepo({ "plugins/demo/README.md": "# Demo\n" });
+    const work = realpathSync(await mkdtemp(join(tmpdir(), "work-")));
+
+    try {
+      await mkdir(join(root, "plugins/demo/.MCPB-Cache"));
+      await mkdir(join(root, "plugins/demo/notes"));
+      await symlink(
+        "../README.md",
+        join(root, "plugins/demo/.MCPB-Cache/readme.md"),
+      );
+      await symlink("../README.md", join(root, "plugins/demo/notes/readme.md"));
+
+      expect(tree(stageReadable(stageInstall(root, work), work))).toEqual({
+        "plugins/demo/.MCPB-Cache/readme.md": "-> ../README.md",
+        "plugins/demo/README.md": "# Demo\n",
+        "plugins/demo/notes/readme.md": "# Demo\n",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  test("stops the copy Claude Code reads at the path that passes a limit", async () => {
     const root = await tempRepo({ "plugins/demo/a/one.md": "# One\n" });
     const work = realpathSync(await mkdtemp(join(tmpdir(), "work-")));
 
@@ -297,16 +323,13 @@ describe("stageInstall and stageReadable", () => {
       await symlink("../a", join(root, "plugins/demo/b/first"));
       await symlink("../a", join(root, "plugins/demo/b/second"));
 
-      const fix =
-        "Links that lead to the same directories repeat them in the copy: link to each directory once.";
-
       expect(() =>
         stageReadable(stageInstall(root, work), work, {
           entries: 6,
           bytes: 1024,
         }),
       ).toThrow(
-        `Copying the plugins as Claude Code reads them passed 6 paths at plugins/demo/b/second. ${fix}`,
+        `Copying the plugins as Claude Code reads them passed 6 paths at plugins/demo/b/second. ${REPEATED}`,
       );
       expect(() =>
         stageReadable(stageInstall(root, join(work, "bytes")), work, {
@@ -314,12 +337,39 @@ describe("stageInstall and stageReadable", () => {
           bytes: 13,
         }),
       ).toThrow(
-        `Copying the plugins as Claude Code reads them passed 13 bytes at plugins/demo/b/second/one.md. ${fix}`,
+        `Copying the plugins as Claude Code reads them passed 13 bytes at plugins/demo/b/second/one.md. ${REPEATED}`,
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  test("stops the install copy at the path that passes a limit", async () => {
+    const root = await tempRepo({
+      "plugins/demo/README.md": "# Demo\n",
+      "shared/a.md": "# A\n",
+      "shared/b.md": "# B\n",
+    });
+    const work = realpathSync(await mkdtemp(join(tmpdir(), "work-")));
+
+    try {
+      await Promise.all(
+        ["first", "second", "third"].map((name) =>
+          symlink("../../shared", join(root, "plugins/demo", name)),
+        ),
+      );
+
+      // The clone holds 9 paths and 15 bytes, so the install copy stops.
+      expect(() =>
+        stageInstall(root, join(work, "paths"), { entries: 9, bytes: 1024 }),
+      ).toThrow(
+        `Copying the plugins as install copies them passed 9 paths at plugins/demo/third/b.md. ${REPEATED}`,
       );
       expect(() =>
-        stageInstall(root, join(work, "install"), { entries: 4, bytes: 1024 }),
+        stageInstall(root, join(work, "bytes"), { entries: 100, bytes: 20 }),
       ).toThrow(
-        `Copying the plugins as install copies them passed 4 paths at plugins/demo/b/second. ${fix}`,
+        `Copying the plugins as install copies them passed 20 bytes at plugins/demo/second/b.md. ${REPEATED}`,
       );
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -357,7 +407,7 @@ describe("writeClone", () => {
     const root = await tempRepo({
       "a.md": "# A\n",
       "b.md": "# B\n",
-      "c.md": "# C\n",
+      "c/d/e.md": "# E\n",
     });
     const clone = realpathSync(await mkdtemp(join(tmpdir(), "clone-")));
     const fix =
@@ -367,7 +417,7 @@ describe("writeClone", () => {
       expect(() =>
         writeClone(root, join(clone, "paths"), { entries: 2, bytes: 1024 }),
       ).toThrow(
-        `Copying the files a commit would carry passed 2 paths at c.md. ${fix}`,
+        `Copying the files a commit would carry passed 2 paths at c/d. ${fix}`,
       );
       expect(() =>
         writeClone(root, join(clone, "bytes"), { entries: 10, bytes: 7 }),
