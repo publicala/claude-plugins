@@ -4,8 +4,8 @@
 // SKILL.md links to a bundled file, names one without its variable or
 // one that does not exist, or breaks a frontmatter rule, when a plugin's
 // manifests disagree with the tree, when a plugin file reads a path
-// above the plugin's root, or when a marketplace clone can't follow a
-// plugin symlink.
+// above the plugin's root, or when a plugin symlink stops working once
+// install copies the plugin from a marketplace clone.
 import { existsSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 

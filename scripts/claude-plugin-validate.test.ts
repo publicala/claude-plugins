@@ -614,7 +614,7 @@ describe.skipIf(realClaude === null && !requiresRealClaude)(
       }
     });
 
-    test("validates a plugin.json and a hook file that symlinks share as install copies them, and names the target", async () => {
+    test("validates a plugin.json, a hook file and a skill that symlinks share as install copies them, and names the target", async () => {
       const root = await tempRepo({
         ".claude-plugin/marketplace.json": MARKETPLACE_JSON,
         "shared/demo-plugin.json": JSON.stringify({
@@ -624,10 +624,18 @@ describe.skipIf(realClaude === null && !requiresRealClaude)(
         }),
         "shared/hooks.json": hooksOn("SessionStart"),
         "shared/broken-hooks.json": hooksOn("NotAnEvent"),
+        "plugins/demo/skills/prune/SKILL.md":
+          "---\nname: prune\ndescription: Prunes the catalog.\n---\n\nPrune it.\n",
       });
       const link = join(root, "plugins/demo/hooks/hooks.json");
 
       try {
+        // Install keeps a link inside the plugin, and Claude Code follows it.
+        await mkdir(join(root, "plugins/demo/skills/trim"));
+        await symlink(
+          "../prune/SKILL.md",
+          join(root, "plugins/demo/skills/trim/SKILL.md"),
+        );
         await mkdir(join(root, "plugins/demo/.claude-plugin"), {
           recursive: true,
         });

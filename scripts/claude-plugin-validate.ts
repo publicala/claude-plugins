@@ -8,13 +8,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
-import {
-  lineOfPath,
-  MARKETPLACE,
-  manifestPath,
-  pluginNames,
-} from "./plugin-manifests";
-import { copyAsInstalled, writeClone } from "./marketplace-clone";
+import { lineOfPath, MARKETPLACE, manifestPath } from "./plugin-manifests";
+import { stageInstall } from "./marketplace-clone";
 import { type Annotation, errorAnnotation } from "./workflow-command";
 
 const ROOT = join(import.meta.dir, "..");
@@ -214,28 +209,24 @@ export async function validateWithClaude(
   const work = realpathSync(
     await mkdtemp(join(tmpdir(), "claude-plugin-validate-")),
   );
-  const clone = join(work, "clone");
-  const installed = join(work, "installed");
 
   try {
-    const plugins = pluginNames(writeClone(root, clone));
+    // validate:plugins names each plugin symlink the copy leaves out.
+    const { plugins, clone, installed, readable } = stageInstall(root, work);
 
-    for (const directory of [".claude-plugin", "plugins"]) {
-      copyAsInstalled(
-        clone,
-        join(clone, directory),
-        join(installed, directory),
-      );
-    }
-
-    // A finding on a copied file lands on the file its symlink points at. A
-    // file the copy lacks, such as a component the CLI expected, keeps its
-    // own path.
+    // A finding on a file the copy holds lands on the file it came from,
+    // past each link install or Claude Code follows. A file the copy
+    // lacks, such as a component the CLI expected, keeps its own path.
     const repoPath = (file: string): string => {
-      const path = relative(installed, file);
+      const path = relative(readable, file);
 
       try {
-        return relative(clone, realpathSync(join(clone, path)));
+        const inInstall = relative(
+          installed,
+          realpathSync(join(installed, path)),
+        );
+
+        return relative(clone, realpathSync(join(clone, inInstall)));
       } catch {
         return path;
       }
@@ -243,7 +234,7 @@ export async function validateWithClaude(
     const problems = await Promise.all(
       [MARKETPLACE, ...plugins.map((name) => manifestPath(name))].map(
         (manifest) =>
-          validateManifest(claude, root, join(installed, manifest), repoPath),
+          validateManifest(claude, root, join(readable, manifest), repoPath),
       ),
     );
 
