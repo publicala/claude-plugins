@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { linkTargets, locatedLinkTargets } from "./markdown-links";
+import {
+  definedTargets,
+  linkTargets,
+  locatedLinkTargets,
+} from "./markdown-links";
 
 describe("linkTargets", () => {
   test("reads inline, angle-bracket, image and reference destinations", () => {
@@ -30,6 +34,21 @@ describe("linkTargets", () => {
     ].join("\n");
 
     expect(linkTargets(text)).toEqual([]);
+  });
+});
+
+describe("definedTargets", () => {
+  test("reads each label's definition, used or not, and none in code", () => {
+    expect(
+      definedTargets(
+        "See [the used one][used].\n\n[used]: used.md\n[spare]: <spare notes.md>\n\n- ```md\n  [example]: example.md\n  ```\n",
+        ["used", "spare", "example", "missing"],
+      ),
+    ).toEqual(new Set(["used.md", "spare notes.md"]));
+  });
+
+  test("reads nothing for no label", () => {
+    expect(definedTargets("[spare]: spare.md\n", [])).toEqual(new Set());
   });
 });
 

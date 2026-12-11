@@ -6,7 +6,7 @@ import { join, posix } from "node:path";
 import { type Node, parseTree } from "jsonc-parser";
 
 import { type Finding, lineAt, type Annotation } from "./workflow-command";
-import { locatedLinkTargets } from "./markdown-links";
+import { definedTargets, locatedLinkTargets } from "./markdown-links";
 import { isShellScript } from "./shell-scripts";
 import { unquoteSkillVariables } from "./skill-variables";
 import { readTypeScript } from "./typescript-source";
@@ -39,7 +39,7 @@ const SHELL_COMMENT = /^[ \t]*#.*$/gm;
 // A Markdown link or image destination, inline or in a top-level
 // definition: in <>, which may hold spaces, or bare.
 const LINK_DESTINATION =
-  /(?:\]\(\s*|^ {0,3}\[[^\]]+\]:\s*)(?:<([^<>\n]+)>|<?([^\s)>]+))/dgm;
+  /(?:\]\(\s*|^ {0,3}\[(?<label>[^\]]+)\]:\s*)(?:<(?<inBrackets>[^<>\n]+)>|<?(?<bare>[^\s)>]+))/dgm;
 
 // The plugin.json keys that hold component paths, per
 // https://code.claude.com/docs/en/plugins-reference#fields. Each takes a
@@ -236,10 +236,12 @@ function markdownReferences(source: string, directory: string): Reference[] {
     code.replaceAll(/[^\n]/g, " "),
   );
   const matched = [...masked.matchAll(LINK_DESTINATION)].map(
-    ({ 0: match, 1: inBrackets, 2: bare, indices }) => ({
-      index: (indices?.[1] ?? indices?.[2])?.[0] ?? 0,
-      written: inBrackets ?? bare ?? "",
-      isDefinition: !match.startsWith("]("),
+    ({ groups = {}, indices }) => ({
+      index:
+        (indices?.groups?.["inBrackets"] ?? indices?.groups?.["bare"])?.[0] ??
+        0,
+      written: groups["inBrackets"] ?? groups["bare"] ?? "",
+      label: groups["label"],
     }),
   );
   const parsed = locatedLinkTargets(source).map(({ target, index }) => ({
@@ -247,9 +249,9 @@ function markdownReferences(source: string, directory: string): Reference[] {
     written: target,
   }));
   // The parser's reading of a destination wins over the pattern's. The
-  // pattern adds a top-level definition no link uses, and the line of a
-  // destination the parser reads but can't place. Any other match is no
-  // link, such as an example in a code block a quote holds.
+  // pattern adds the line of a destination the parser reads but can't
+  // place, and a top-level definition no link uses that the parser reads
+  // as one. Any other match is no link, such as an example in code.
   const placed = parsed.filter(({ index }) => index !== undefined);
   const placedIndexes = new Set(placed.map(({ index }) => index));
   const unplacedTargets = new Set(
@@ -257,10 +259,17 @@ function markdownReferences(source: string, directory: string): Reference[] {
       .filter(({ index }) => index === undefined)
       .map(({ written }) => written),
   );
-  const fromPattern = matched.filter(
-    ({ index, written, isDefinition }) =>
-      !placedIndexes.has(index) &&
-      (isDefinition || unplacedTargets.has(written)),
+  const unplacedMatches = matched.filter(
+    ({ index }) => !placedIndexes.has(index),
+  );
+  const defined = definedTargets(
+    source,
+    unplacedMatches.flatMap(({ label }) => label ?? []),
+  );
+  const fromPattern = unplacedMatches.filter(
+    ({ written, label }) =>
+      unplacedTargets.has(written) ||
+      (label !== undefined && defined.has(written)),
   );
   const unplaced = parsed.filter(
     ({ index, written }) =>

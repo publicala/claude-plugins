@@ -20,6 +20,23 @@ export function linkTargets(text: string): string[] {
 }
 
 /**
+ * The destinations the parser reads for these definition labels, such as
+ * a definition no link uses. A label written in a code example defines
+ * nothing, so it adds none.
+ */
+export function definedTargets(text: string, labels: string[]): Set<string> {
+  if (labels.length === 0) {
+    return new Set();
+  }
+
+  // A link to each label after the text resolves as its definition does.
+  const used = linkTargets(text).length;
+  const links = labels.map((label) => `[${label}]`).join("\n\n");
+
+  return new Set(linkTargets(`${text}\n\n${links}`).slice(used));
+}
+
+/**
  * Each link destination once, with the index where the source writes it.
  * The parser reports no positions, so every place a destination is
  * written gets a numbered tag, and the tag that comes back with a

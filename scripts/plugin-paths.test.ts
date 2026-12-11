@@ -127,6 +127,16 @@ describe("findEscapingPaths", () => {
     ).toEqual([]);
   });
 
+  test("reads no definition in a code block a list item opens", () => {
+    expect(
+      escapes(SKILL, [
+        "- ```md",
+        "  [example]: <folder name/../../../../../README.md>",
+        "  ```",
+      ]),
+    ).toEqual([]);
+  });
+
   test("reads a definition two links share once", () => {
     expect(
       escapes(SKILL, [
