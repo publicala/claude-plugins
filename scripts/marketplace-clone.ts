@@ -34,8 +34,6 @@ export interface StagedInstall {
   clone: string;
   // Each plugin as install copies it, links and all.
   installed: string;
-  // The marketplace, and each installed plugin as Claude Code reads it.
-  readable: string;
   problems: LinkProblem[];
 }
 
@@ -215,16 +213,29 @@ function copyAsRead(
 }
 
 /**
- * Writes a clone of the repository to work/clone, each plugin as install
- * copies it to work/installed, and the marketplace with each plugin as
- * Claude Code reads it to work/readable.
+ * Writes a clone of the repository to work/clone, and each plugin as
+ * install copies it to work/installed.
  */
 export function stageInstall(root: string, work: string): StagedInstall {
   const clone = join(work, "clone");
   const installed = join(work, "installed");
+  const plugins = pluginNames(writeClone(root, clone));
+  const problems = plugins.flatMap((name) =>
+    copyAsInstalled(clone, `plugins/${name}`, join(installed, "plugins", name)),
+  );
+
+  return { plugins, clone, installed, problems };
+}
+
+/**
+ * Writes the marketplace and each installed plugin as Claude Code reads
+ * them to work/readable, and returns that path.
+ */
+export function stageReadable(
+  { plugins, clone, installed }: StagedInstall,
+  work: string,
+): string {
   const readable = join(work, "readable");
-  const paths = writeClone(root, clone);
-  const plugins = pluginNames(paths);
 
   // Claude Code reads the marketplace in the clone, through any link.
   copyAsRead(
@@ -233,17 +244,13 @@ export function stageInstall(root: string, work: string): StagedInstall {
     join(readable, ".claude-plugin"),
   );
 
-  const problems = plugins.flatMap((name) => {
-    const plugin = `plugins/${name}`;
-    const copy = join(installed, plugin);
-    const linkProblems = copyAsInstalled(clone, plugin, copy);
+  for (const name of plugins) {
+    const plugin = join(installed, "plugins", name);
 
-    copyAsRead(copy, copy, join(readable, plugin));
+    copyAsRead(plugin, plugin, join(readable, "plugins", name));
+  }
 
-    return linkProblems;
-  });
-
-  return { plugins, clone, installed, readable, problems };
+  return readable;
 }
 
 function linkMessage(root: string, { file, plugin, kind }: LinkProblem) {

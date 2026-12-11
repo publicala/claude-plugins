@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import { lineOfPath, MARKETPLACE, manifestPath } from "./plugin-manifests";
-import { stageInstall } from "./marketplace-clone";
+import { stageInstall, stageReadable } from "./marketplace-clone";
 import { type Annotation, errorAnnotation } from "./workflow-command";
 
 const ROOT = join(import.meta.dir, "..");
@@ -221,7 +221,9 @@ export async function validateWithClaude(
 
   try {
     // validate:plugins names each plugin symlink the copy leaves out.
-    const { plugins, clone, installed, readable } = stageInstall(root, work);
+    const staged = stageInstall(root, work);
+    const { plugins, clone, installed } = staged;
+    const readable = stageReadable(staged, work);
 
     // A finding on a file the copy holds lands on the file it came from,
     // past each link install or Claude Code follows. A file the copy

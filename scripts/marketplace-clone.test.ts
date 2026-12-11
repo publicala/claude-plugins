@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import {
   stageInstall,
+  stageReadable,
   validateLinkTargets,
   writeClone,
 } from "./marketplace-clone";
@@ -207,13 +208,15 @@ describe("validateLinkTargets", () => {
   });
 });
 
-describe("stageInstall", () => {
-  test("copies what a clone holds, each plugin as install copies it and as Claude Code reads it", async () => {
+describe("stageInstall and stageReadable", () => {
+  test("copies what a clone holds, each plugin as install copies it, and as Claude Code reads it", async () => {
     await withLinkedRepo(async (root) => {
       const work = realpathSync(await mkdtemp(join(tmpdir(), "work-")));
 
       try {
-        const { plugins, installed, readable } = stageInstall(root, work);
+        const staged = stageInstall(root, work);
+        const { plugins, installed } = staged;
+        const readable = stageReadable(staged, work);
         const plugin = {
           ".claude-plugin/plugin.json": readFileSync(
             join(root, "plugins/demo/.claude-plugin/plugin.json"),
@@ -271,7 +274,7 @@ describe("stageInstall", () => {
     try {
       await symlink("meta", join(root, ".claude-plugin"));
 
-      expect(tree(stageInstall(root, work).readable)).toEqual({
+      expect(tree(stageReadable(stageInstall(root, work), work))).toEqual({
         ".claude-plugin/marketplace.json": "{}\n",
       });
     } finally {
