@@ -192,6 +192,29 @@ describe("validateLinkTargets", () => {
     });
   });
 
+  test("names a link that leaves the repository and comes back in by the clone's name", async () => {
+    const root = await tempRepo({
+      "plugins/demo/README.md": "# Demo\n",
+      "shared/notes.md": "# Notes\n",
+    });
+
+    try {
+      await symlink(
+        "../../../clone/shared/notes.md",
+        join(root, "plugins/demo/notes.md"),
+      );
+
+      expect(await validateLinkTargets(root)).toEqual([
+        {
+          file: "plugins/demo/notes.md",
+          message: `links to ../../../clone/shared/notes.md, ${DOES_NOT_EXIST}`,
+        },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("names a link in a directory two plugin links share once", async () => {
     const root = await tempRepo({ "plugins/demo/README.md": "# Demo\n" });
 
@@ -295,16 +318,25 @@ describe("stageInstall and stageReadable", () => {
     const work = realpathSync(await mkdtemp(join(tmpdir(), "work-")));
 
     try {
-      await mkdir(join(root, "plugins/demo/.MCPB-Cache"));
-      await mkdir(join(root, "plugins/demo/notes"));
-      await symlink(
-        "../README.md",
-        join(root, "plugins/demo/.MCPB-Cache/readme.md"),
+      const directories = [".MCPB-Cache", ".mcpb-cache. ", "notes"];
+
+      await Promise.all(
+        directories.map((directory) =>
+          mkdir(join(root, "plugins/demo", directory)),
+        ),
       );
-      await symlink("../README.md", join(root, "plugins/demo/notes/readme.md"));
+      await Promise.all(
+        directories.map((directory) =>
+          symlink(
+            "../README.md",
+            join(root, "plugins/demo", directory, "readme.md"),
+          ),
+        ),
+      );
 
       expect(tree(stageReadable(stageInstall(root, work), work))).toEqual({
         "plugins/demo/.MCPB-Cache/readme.md": "-> ../README.md",
+        "plugins/demo/.mcpb-cache. /readme.md": "-> ../README.md",
         "plugins/demo/README.md": "# Demo\n",
         "plugins/demo/notes/readme.md": "# Demo\n",
       });

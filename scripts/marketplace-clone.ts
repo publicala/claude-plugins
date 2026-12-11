@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readlinkSync,
   realpathSync,
@@ -258,13 +259,14 @@ function copyAsInstalled(
 }
 
 /**
- * Whether the path is in the plugin's bundle cache. A file system that
- * ignores case reads the cache under any case, and so does the CLI.
+ * Whether the path is in the plugin's bundle cache. The CLI reads a name
+ * as the cache under any case and with trailing dots or spaces, as some
+ * file systems do.
  */
 function isInBundleCache(plugin: string, path: string): boolean {
-  const [top] = relative(plugin, path).split(sep);
+  const [top = ""] = relative(plugin, path).split(sep);
 
-  return top?.toLowerCase() === BUNDLE_CACHE;
+  return top.toLowerCase().replace(/[. ]+$/, "") === BUNDLE_CACHE;
 }
 
 /**
@@ -326,15 +328,20 @@ function copyAsRead(
 }
 
 /**
- * Writes a clone of the repository to work/clone, and each plugin as
- * install copies it to work/installed.
+ * Writes a clone of the repository to a new directory in work, and
+ * each plugin as install copies it to work/installed.
  */
 export function stageInstall(
   root: string,
   work: string,
   limits = COPY_LIMITS,
 ): StagedInstall {
-  const clone = join(work, "clone");
+  mkdirSync(work, { recursive: true });
+
+  // A link that leaves the repository and comes back in by the name of
+  // its directory works only where that name matches: the clone's name is
+  // random, so such a link fails here.
+  const clone = mkdtempSync(join(work, "clone-"));
   const installed = join(work, "installed");
   const budget = new CopyBudget(limits, {
     copying: "the plugins as install copies them",
