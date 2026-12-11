@@ -25,10 +25,9 @@ import type { Annotation } from "./workflow-command";
 interface LinkProblem {
   file: string;
   plugin: string;
-  // unfollowed: a clone can't follow it. ancestor: it names a directory
-  // that holds it. breaks: the copy keeps it, and there it leads out of
-  // the plugin.
-  kind: "unfollowed" | "ancestor" | "breaks";
+  // unfollowed: a clone can't follow it. omitted: install leaves it out.
+  // breaks: the copy keeps it, and there it leads out of the plugin.
+  kind: "unfollowed" | "omitted" | "breaks";
 }
 
 export interface StagedInstall {
@@ -128,14 +127,11 @@ function copyAsInstalled(
       return;
     }
 
-    if (isWithin(real, directory)) {
-      problems.push({ file, plugin, kind: "ancestor" });
+    // A link back to a directory the copy is in or is following would
+    // copy forever.
+    if (isWithin(real, directory) || followed.includes(real)) {
+      problems.push({ file, plugin, kind: "omitted" });
 
-      return;
-    }
-
-    // A link back to a directory the copy is following would copy forever.
-    if (followed.includes(real)) {
       return;
     }
 
@@ -238,12 +234,11 @@ export function stageInstall(root: string, work: string): StagedInstall {
   const plugins = pluginNames(paths);
 
   // Claude Code reads the marketplace in the clone, through any link.
-  for (const path of paths.filter((listed) =>
-    listed.startsWith(".claude-plugin/"),
-  )) {
-    mkdirSync(dirname(join(readable, path)), { recursive: true });
-    copyAsRead(clone, join(clone, path), join(readable, path));
-  }
+  copyAsRead(
+    clone,
+    join(clone, ".claude-plugin"),
+    join(readable, ".claude-plugin"),
+  );
 
   const problems = plugins.flatMap((name) => {
     const plugin = `plugins/${name}`;
@@ -261,8 +256,8 @@ export function stageInstall(root: string, work: string): StagedInstall {
 function linkMessage(root: string, { file, plugin, kind }: LinkProblem) {
   const link = `links to ${readlinkSync(join(root, file))}`;
 
-  if (kind === "ancestor") {
-    return `${link}, a directory that holds the link, and install leaves such a link out of ${plugin}. Link to the files the plugin needs.`;
+  if (kind === "omitted") {
+    return `${link}, a directory that holds the link or that install is already copying, so install leaves the link out of ${plugin}. Link to the files the plugin needs.`;
   }
 
   if (kind === "breaks") {

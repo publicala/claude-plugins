@@ -14,8 +14,8 @@ import { tempRepo } from "./temp-repo";
 
 const NOT_IN_CLONE =
   "which resolves in this checkout but not in a marketplace clone: the link, or one on its way, is absolute or reaches a file git does not carry. Install would have no file to copy in its place. Link to a committed file with a relative path.";
-const ANCESTOR =
-  "a directory that holds the link, and install leaves such a link out of plugins/demo. Link to the files the plugin needs.";
+const OMITTED =
+  "a directory that holds the link or that install is already copying, so install leaves the link out of plugins/demo. Link to the files the plugin needs.";
 const BREAKS =
   "and install copies the link as it is into plugins/demo, where it leads to no file inside the plugin. Point it at a committed file next to it or below it.";
 
@@ -144,6 +144,11 @@ describe("validateLinkTargets", () => {
   test("names each plugin symlink that fails once install copies the plugin from a clone", async () => {
     await withLinkedRepo(async (root, outside) => {
       expect(await validateLinkTargets(root)).toEqual([
+        { file: "chain/a/sub/to-b", message: `links to ../../b, ${OMITTED}` },
+        {
+          file: "other/back-to-hooks",
+          message: `links to ../shared/hooks, ${OMITTED}`,
+        },
         {
           file: "plugins/demo/absolute.md",
           message: `links to ${join(root, "shared/notes.md")}, ${NOT_IN_CLONE}`,
@@ -157,12 +162,12 @@ describe("validateLinkTargets", () => {
           file: "plugins/demo/outside.md",
           message: `links to ${join(outside, "x.md")}, ${NOT_IN_CLONE}`,
         },
-        { file: "plugins/demo/parent", message: `links to .., ${ANCESTOR}` },
+        { file: "plugins/demo/parent", message: `links to .., ${OMITTED}` },
         {
           file: "plugins/demo/secret.md",
           message: `links to ../../ignored/secret.md, ${NOT_IN_CLONE}`,
         },
-        { file: "plugins/demo/up", message: `links to ../.., ${ANCESTOR}` },
+        { file: "plugins/demo/up", message: `links to ../.., ${OMITTED}` },
         {
           file: "plugins/demo/via-alias.md",
           message: `links to ../../alias.md, ${NOT_IN_CLONE}`,
@@ -171,7 +176,7 @@ describe("validateLinkTargets", () => {
           file: "shared/hooks/broken.md",
           message: `links to gone.md, ${BREAKS}`,
         },
-        { file: "shared/hooks/up2", message: `links to .., ${ANCESTOR}` },
+        { file: "shared/hooks/up2", message: `links to .., ${OMITTED}` },
       ]);
     });
   });
@@ -250,6 +255,22 @@ describe("stageInstall", () => {
         await rm(work, { recursive: true, force: true });
       }
     });
+  });
+
+  test("reads a marketplace whose .claude-plugin directory is a link", async () => {
+    const root = await tempRepo({ "meta/marketplace.json": "{}\n" });
+    const work = realpathSync(await mkdtemp(join(tmpdir(), "work-")));
+
+    try {
+      await symlink("meta", join(root, ".claude-plugin"));
+
+      expect(tree(stageInstall(root, work).readable)).toEqual({
+        ".claude-plugin/marketplace.json": "{}\n",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(work, { recursive: true, force: true });
+    }
   });
 });
 
