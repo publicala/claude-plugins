@@ -3,8 +3,9 @@
 // Fails when a relative Markdown link points at a missing file, when a
 // SKILL.md links to a bundled file, names one without its variable or
 // one that does not exist, or breaks a frontmatter rule, when a plugin's
-// manifests disagree with the tree, or when a plugin file reads a path
-// above the plugin's root.
+// manifests disagree with the tree, when a plugin file reads a path
+// above the plugin's root, or when a plugin symlink stops working once
+// install copies the plugin from a marketplace clone.
 import { existsSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 
@@ -15,13 +16,17 @@ import {
   type Annotation,
 } from "./workflow-command";
 import {
+  isBundleCache,
+  isInstallRecord,
   pluginNames,
   validateMarketplace,
   validatePluginManifests,
   validatePostinstall,
 } from "./plugin-manifests";
-import { validatePluginPaths } from "./plugin-paths";
-import { repoFiles } from "./repo-files";
+import { locatedLinkTargets } from "./markdown-links";
+import { validateLinkTargets } from "./marketplace-clone";
+import { leavesDirectory, validatePluginPaths } from "./plugin-paths";
+import { repoFiles, repoPaths } from "./repo-files";
 import { unquoteSkillVariables } from "./skill-variables";
 
 const ROOT = join(import.meta.dir, "..");
@@ -59,81 +64,6 @@ const REQUIRED_FRONTMATTER = {
 };
 
 const BOOLEAN_KEYS = ["user-invocable", "disable-model-invocation"];
-
-/**
- * Collects link and image destinations as a Markdown parser reads
- * them, so code blocks, code spans and unused definitions never count.
- */
-export function linkTargets(text: string): string[] {
-  const targets: string[] = [];
-
-  Bun.markdown.render(text, {
-    link: (children, { href }) => {
-      targets.push(href);
-      return children;
-    },
-    image: (children, { src }) => {
-      targets.push(src);
-      return children;
-    },
-  });
-
-  return targets;
-}
-
-/**
- * Each link destination with the index where the source writes it. The
- * parser reports no positions, so every place a destination is written
- * gets a numbered tag, and the tag that comes back with a destination
- * names the place the parser read it, past any copy in a code example.
- */
-export function locatedLinkTargets(
-  text: string,
-): { target: string; index: number | undefined }[] {
-  const targets = linkTargets(text);
-  const claimed: { start: number; end: number }[] = [];
-
-  for (const target of [...new Set(targets)]
-    .filter((candidate) => candidate !== "")
-    .toSorted((a, b) => b.length - a.length)) {
-    for (
-      let start = text.indexOf(target);
-      start !== -1;
-      start = text.indexOf(target, start + 1)
-    ) {
-      const end = start + target.length;
-
-      // Only a destination takes a tag: one in a reference label would
-      // change the label, and the reference would stop resolving.
-      if (
-        /(?:\]\(|\]:)\s*<?$/.test(text.slice(Math.max(0, start - 8), start)) &&
-        !claimed.some((range) => start < range.end && range.start < end)
-      ) {
-        claimed.push({ start, end });
-      }
-    }
-  }
-
-  const ordered = claimed.toSorted((a, b) => a.start - b.start);
-  const tagged = ordered.reduceRight(
-    (source, { end }, tag) =>
-      `${source.slice(0, end)}\uE000${tag}\uE001${source.slice(end)}`,
-    text,
-  );
-
-  const tags = linkTargets(tagged).map(
-    (written) => /\uE000(\d+)\uE001$/.exec(written)?.[1],
-  );
-
-  // A tag that changed what the parser reads leaves the lines unknown.
-  return targets.map((target, position) => ({
-    target,
-    index:
-      tags.length === targets.length
-        ? ordered[Number(tags[position])]?.start
-        : undefined,
-  }));
-}
 
 export function validateLinks(file: string, text: string): Finding[] {
   return locatedLinkTargets(text).flatMap(({ target, index }) => {
@@ -246,29 +176,45 @@ export function validateSkillLinks(path: string, text: string): Finding[] {
     reported.add(index ?? target);
 
     const destination = target.split("#")[0] ?? "";
-    const resolved = posix.join(skillDirectory, destination);
+    const resolved = posix.join(
+      destination.startsWith("${CLAUDE_PLUGIN_ROOT}")
+        ? pluginRoot
+        : skillDirectory,
+      destination.replace(SKILL_VARIABLE, ""),
+    );
+    const fromPlugin = posix.relative(pluginRoot, resolved);
     const fromSkill = posix.relative(skillDirectory, resolved);
     const written = SKILL_VARIABLE.test(destination)
       ? destination
-      : fromSkill.startsWith("..")
-        ? `\${CLAUDE_PLUGIN_ROOT}/${posix.relative(pluginRoot, resolved)}`
+      : leavesDirectory(fromSkill)
+        ? `\${CLAUDE_PLUGIN_ROOT}/${fromPlugin}`
         : `\${CLAUDE_SKILL_DIR}/${fromSkill}`;
+
+    // A file above the plugin root has no path in an install until it
+    // moves into the plugin.
+    const isAbovePlugin = leavesDirectory(fromPlugin);
+    const named = isAbovePlugin
+      ? "its path from `${CLAUDE_PLUGIN_ROOT}`"
+      : `\`${written}\``;
+    const move = isAbovePlugin
+      ? ` It resolves to ${resolved}, outside ${pluginRoot}/. Install copies the plugin alone: move the file into the plugin, or commit a symlink inside it that points at the file.`
+      : "";
 
     const label =
       index === undefined
         ? undefined
-        : /^ {0,3}\[([^\]]+)\]:\s*<?$/.exec(
+        : /^[ \t>]*\[([^\]]+)\]:\s*<?$/.exec(
             text.slice(text.lastIndexOf("\n", index - 1) + 1, index),
           )?.[1];
     const repair =
       label === undefined
-        ? `write \`${written}\` in backticks`
-        : `replace every use of [${label}] with \`${written}\` in backticks, and delete this definition`;
+        ? `write ${named} in backticks`
+        : `replace every use of [${label}] with ${named} in backticks, and delete this definition`;
 
     return [
       {
         line: index === undefined ? undefined : lineAt(text, index),
-        message: `${label === undefined ? "links" : `defines [${label}] as a link`} to ${target}. An agent reads the skill and never follows a link: ${repair}. Claude Code resolves the path when it loads the skill.`,
+        message: `${label === undefined ? "links" : `defines [${label}] as a link`} to ${target}.${move} An agent reads the skill and never follows a link: ${repair}. Claude Code resolves the path when it loads the skill.`,
       },
     ];
   });
@@ -344,7 +290,7 @@ function bundledPath(
     .find(
       (candidate) =>
         candidate !== path &&
-        !posix.relative(pluginRoot, candidate).startsWith("..") &&
+        !leavesDirectory(posix.relative(pluginRoot, candidate)) &&
         existsSync(join(root, candidate)),
     );
 
@@ -354,7 +300,7 @@ function bundledPath(
 
   const fromSkill = posix.relative(skillDirectory, resolved);
 
-  return fromSkill.startsWith("..")
+  return leavesDirectory(fromSkill)
     ? `\${CLAUDE_PLUGIN_ROOT}/${posix.relative(pluginRoot, resolved)}`
     : `\${CLAUDE_SKILL_DIR}/${fromSkill}`;
 }
@@ -527,6 +473,38 @@ function validateDescription(value: unknown, lines: string[]): Finding[] {
   return [];
 }
 
+/**
+ * Names each file a plugin commits as or in a name Claude Code reserves
+ * at the plugin's root: its bundle cache, which Claude Code may overwrite
+ * or write through, and its install records, which install leaves out. A
+ * link counts whether its target exists or not.
+ */
+export function validateReservedNames(root: string): Annotation[] {
+  return repoPaths(root, "plugins").flatMap((file) => {
+    const [, name = "", inside] =
+      /^plugins\/[^/]+\/([^/]+)(\/.)?/.exec(file) ?? [];
+    const place = `${inside === undefined ? "is" : "is in"} ${name}`;
+
+    if (isBundleCache(name)) {
+      return [
+        {
+          file,
+          message: `${place}, the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.`,
+        },
+      ];
+    }
+
+    return isInstallRecord(name)
+      ? [
+          {
+            file,
+            message: `${place}, a name Claude Code keeps for its own records at a plugin's root, so install leaves the file out. Move the file to another folder.`,
+          },
+        ]
+      : [];
+  });
+}
+
 export async function validatePlugins(root: string): Promise<{
   checked: { markdown: number; plugins: number };
   problems: Annotation[];
@@ -562,7 +540,9 @@ export async function validatePlugins(root: string): Promise<{
       ...validatePluginManifests(root, plugins),
       ...validateMarketplace(root, plugins),
       ...validatePostinstall(root, files),
+      ...validateReservedNames(root),
       ...(await validatePluginPaths(root, files)),
+      ...(await validateLinkTargets(root)),
     ],
   };
 }

@@ -124,35 +124,10 @@ jobs:
           ln -s "$(brew --prefix coreutils)/bin/gtimeout" "$RUNNER_TEMP/gnu-timeout/timeout"
           echo "$RUNNER_TEMP/gnu-timeout" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/gnu-timeout/timeout" --version | head -n 1
-      # The cloud-artifacts layer test drives the real claude plugin CLI and
-      # fails under CI without it. The release is pinned past the 14-day
-      # install-age floor and checked against the registry's sha512. The npm
-      # package's install script only links this same platform binary.
+      # The cloud-artifacts layer test and the claude plugin validate tests
+      # drive the real claude CLI and fail under CI without it.
       - name: Install Claude Code
-        env:
-          PINNED_CLAUDE_CODE: 2.1.332
-        run: |
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64)
-              platform=linux-x64
-              sha512=7f8256873c18bad2481d2702eff75838f5fab36f2db7b6400e1b0e8bccf0387ab97c53c4b94782861d8d31f8a74a0d06ad472463169e79b0b88740ea88accb73
-              ;;
-            macOS-ARM64)
-              platform=darwin-arm64
-              sha512=2ff1799b2a7207b48ae7d71eb2202a1afd5b54d77ef314e7d0b179915e8418be94321a1f5493059689210d1a3137300d342e62ff925dcdf2720ce2946d939b88
-              ;;
-            *)
-              echo "::error::No pinned Claude Code build for $RUNNER_OS-$RUNNER_ARCH. Add the sha512 of its registry tarball."
-              exit 1
-              ;;
-          esac
-          mkdir -p "$RUNNER_TEMP/claude-code"
-          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/claude-code/claude-code.tgz" "https://registry.npmjs.org/@anthropic-ai/claude-code-$platform/-/claude-code-$platform-$PINNED_CLAUDE_CODE.tgz"
-          echo "$sha512  $RUNNER_TEMP/claude-code/claude-code.tgz" | shasum --algorithm 512 --check --strict
-          tar -xzf "$RUNNER_TEMP/claude-code/claude-code.tgz" -C "$RUNNER_TEMP/claude-code" --strip-components=1 package/claude
-          rm "$RUNNER_TEMP/claude-code/claude-code.tgz"
-          echo "$RUNNER_TEMP/claude-code" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/claude-code/claude" --version
+        run: .github/scripts/install-claude-code.sh
       - run: bun install --frozen-lockfile
       - run: bun run test
 
@@ -180,9 +155,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: package.json
+      - name: Install Claude Code
+        run: .github/scripts/install-claude-code.sh
       - run: bun install --frozen-lockfile
       - name: Links, skills, manifests and plugin paths hold
         run: bun run validate:plugins
+      - name: claude plugin validate passes the marketplace and every plugin
+        run: bun run validate:claude
 
   docs:
     runs-on: ubuntu-latest

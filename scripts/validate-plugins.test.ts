@@ -1,12 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { rm } from "node:fs/promises";
+import { mkdir, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { Annotation } from "./workflow-command";
 import {
-  linkTargets,
   locatedCodeSpans,
   main,
+  validateReservedNames,
   validateFrontmatter,
   validateLinks,
   validateBareSkillPaths,
@@ -17,37 +17,6 @@ import {
 import { tempRepo } from "./temp-repo";
 
 const SKILL = "/repo/plugins/demo/skills/audit/SKILL.md";
-
-describe("linkTargets", () => {
-  test("reads inline, angle-bracket, image and reference destinations", () => {
-    const text = [
-      '[a](one.md "Title") [b](<two words.md>) ![c](four.png) [d][ref]',
-      "",
-      "[ref]: three.md",
-    ].join("\n");
-
-    expect(linkTargets(text)).toEqual([
-      "one.md",
-      "two words.md",
-      "four.png",
-      "three.md",
-    ]);
-  });
-
-  test("skips links in code blocks and code spans", () => {
-    const text = [
-      "`[a](span.md)`",
-      "",
-      "```",
-      "[b](fenced.md)",
-      "```",
-      "",
-      "    [c](indented.md)",
-    ].join("\n");
-
-    expect(linkTargets(text)).toEqual([]);
-  });
-});
 
 describe("validateLinks", () => {
   test("skips urls and anchors, and checks files without their anchor", () => {
@@ -287,6 +256,33 @@ describe("validateSkillLinks", () => {
         line: 1,
         message:
           "links to ${CLAUDE_PLUGIN_ROOT}/references/rounds.md#apply. An agent reads the skill and never follows a link: write `${CLAUDE_PLUGIN_ROOT}/references/rounds.md` in backticks. Claude Code resolves the path when it loads the skill.",
+      },
+    ]);
+  });
+
+  test("names the move into the plugin for a link above its root, in a list's definition too", () => {
+    const text = [
+      "Read [x](../../../shared/x.md) and [y](${CLAUDE_PLUGIN_ROOT}/../shared/y.md).",
+      "",
+      "- Then [z][z].",
+      "",
+      "    [z]: ../../../shared/z.md",
+    ].join("\n");
+    const outside =
+      "outside plugins/bonsai/. Install copies the plugin alone: move the file into the plugin, or commit a symlink inside it that points at the file.";
+
+    expect(validateSkillLinks(AUDIT, text)).toEqual([
+      {
+        line: 1,
+        message: `links to ../../../shared/x.md. It resolves to plugins/shared/x.md, ${outside} An agent reads the skill and never follows a link: write its path from \`\${CLAUDE_PLUGIN_ROOT}\` in backticks. Claude Code resolves the path when it loads the skill.`,
+      },
+      {
+        line: 1,
+        message: `links to \${CLAUDE_PLUGIN_ROOT}/../shared/y.md. It resolves to plugins/shared/y.md, ${outside} An agent reads the skill and never follows a link: write its path from \`\${CLAUDE_PLUGIN_ROOT}\` in backticks. Claude Code resolves the path when it loads the skill.`,
+      },
+      {
+        line: 5,
+        message: `defines [z] as a link to ../../../shared/z.md. It resolves to plugins/shared/z.md, ${outside} An agent reads the skill and never follows a link: replace every use of [z] with its path from \`\${CLAUDE_PLUGIN_ROOT}\` in backticks, and delete this definition. Claude Code resolves the path when it loads the skill.`,
       },
     ]);
   });
@@ -665,22 +661,23 @@ const COMPLIANT_SKILL = [
   "",
 ].join("\n");
 
-const COMPLIANT_MARKETPLACE = JSON.stringify(
-  {
-    name: "acme-books",
-    plugins: [
-      {
-        name: "demo",
-        description: "Prunes.",
-        source: "./plugins/demo",
-        homepage:
-          "https://github.com/publicala/claude-plugins/tree/main/plugins/demo",
-      },
-    ],
-  },
-  null,
-  2,
-);
+/** A marketplace that lists each plugin by its name and description. */
+const marketplaceOf = (...plugins: [string, string][]): string =>
+  JSON.stringify(
+    {
+      name: "acme-books",
+      plugins: plugins.map(([name, description]) => ({
+        name,
+        description,
+        source: `./plugins/${name}`,
+        homepage: `https://github.com/publicala/claude-plugins/tree/main/plugins/${name}`,
+      })),
+    },
+    null,
+    2,
+  );
+
+const COMPLIANT_MARKETPLACE = marketplaceOf(["demo", "Prunes."]);
 
 const COMPLIANT: Record<string, string> = {
   "README.md": "See [the demo plugin](plugins/demo).\n",
@@ -731,6 +728,11 @@ const authoredManifest = (name: string): string =>
     2,
   );
 
+const INSTALL_RECORD_FIX =
+  "a name Claude Code keeps for its own records at a plugin's root, so install leaves the file out. Move the file to another folder.";
+const BUNDLE_CACHE_FIX =
+  "the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.";
+
 describe("validatePlugins", () => {
   test("passes on this repository", async () => {
     const result = await validatePlugins(join(import.meta.dir, ".."));
@@ -742,6 +744,62 @@ describe("validatePlugins", () => {
 
   test("passes on the compliant fixture", async () => {
     expect(await problemsIn({})).toEqual([]);
+  });
+
+  test("names each file a plugin keeps as or in a name Claude Code reserves at its root, under any case", async () => {
+    const root = await tempRepo({
+      "plugins/demo/.in_use/state.json": "{}\n",
+      "plugins/demo/.Orphaned_At ": "\n",
+      "plugins/demo/sub/.in_use/kept.json": "{}\n",
+      "plugins/demo/.mcpb-cache/hooks.json": "{}\n",
+      "plugins/demo/.MCPB-Cache./x.json": "{}\n",
+      "plugins/demo/hooks/.mcpb-cache/y.json": "{}\n",
+      "plugins/demo/.mcpb-caches/z.json": "{}\n",
+      "plugins/demo/README.md": "# Demo\n",
+    });
+
+    try {
+      await symlink(
+        "../README.md",
+        join(root, "plugins/demo/.mcpb-cache/readme.md"),
+      );
+      await mkdir(join(root, "plugins/other"));
+      await symlink("../demo/hooks", join(root, "plugins/other/.mcpb-cache"));
+      await symlink("missing", join(root, "plugins/demo/.claude-plugin-link"));
+
+      expect(validateReservedNames(root)).toEqual([
+        {
+          file: "plugins/demo/.MCPB-Cache./x.json",
+          message: `is in .MCPB-Cache., ${BUNDLE_CACHE_FIX}`,
+        },
+        {
+          file: "plugins/demo/.Orphaned_At ",
+          message: `is .Orphaned_At , ${INSTALL_RECORD_FIX}`,
+        },
+        {
+          file: "plugins/demo/.claude-plugin-link",
+          message: `is .claude-plugin-link, ${INSTALL_RECORD_FIX}`,
+        },
+        {
+          file: "plugins/demo/.in_use/state.json",
+          message: `is in .in_use, ${INSTALL_RECORD_FIX}`,
+        },
+        {
+          file: "plugins/demo/.mcpb-cache/hooks.json",
+          message: `is in .mcpb-cache, ${BUNDLE_CACHE_FIX}`,
+        },
+        {
+          file: "plugins/demo/.mcpb-cache/readme.md",
+          message: `is in .mcpb-cache, ${BUNDLE_CACHE_FIX}`,
+        },
+        {
+          file: "plugins/other/.mcpb-cache",
+          message: `is .mcpb-cache, ${BUNDLE_CACHE_FIX}`,
+        },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("checks the links in every Markdown file git would commit, never ignored ones", async () => {
@@ -779,6 +837,73 @@ describe("validatePlugins", () => {
         line: 11,
         message:
           "${CLAUDE_PLUGIN_ROOT}/scripts/prune.ts resolves to plugins/demo/scripts/prune.ts, which does not exist. Fix the path or restore the file.",
+      },
+    ]);
+  });
+
+  test("flags a missing ${CLAUDE_PLUGIN_ROOT} or ${CLAUDE_SKILL_DIR} path in a SKILL.md", async () => {
+    expect(
+      await problemsIn({
+        "plugins/demo/skills/audit/SKILL.md": `${COMPLIANT_SKILL}\nRead \`\${CLAUDE_PLUGIN_ROOT}/references/missing.md\` and \`\${CLAUDE_SKILL_DIR}/missing.md\`.\n`,
+      }),
+    ).toEqual([
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "${CLAUDE_PLUGIN_ROOT}/references/missing.md resolves to plugins/demo/references/missing.md, which does not exist. Fix the path or restore the file.",
+      },
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "${CLAUDE_SKILL_DIR}/missing.md resolves to plugins/demo/skills/audit/missing.md, which does not exist. Fix the path or restore the file.",
+      },
+    ]);
+  });
+
+  test("flags a SKILL.md link to another skill, whether or not it exists", async () => {
+    expect(
+      await problemsIn({
+        "plugins/demo/skills/audit/SKILL.md": `${COMPLIANT_SKILL}\nThen follow [zzz](../zzz/SKILL.md).\n`,
+      }),
+    ).toEqual([
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "links to ../zzz/SKILL.md. An agent reads the skill and never follows a link: write `${CLAUDE_PLUGIN_ROOT}/skills/zzz/SKILL.md` in backticks. Claude Code resolves the path when it loads the skill.",
+      },
+    ]);
+  });
+
+  test("flags a SKILL.md link above the plugin root, with a repair that moves the file in", async () => {
+    expect(
+      await problemsIn({
+        ".claude-plugin/marketplace.json": marketplaceOf(
+          ["demo", "Prunes."],
+          ["shared", "Shares."],
+        ),
+        "plugins/shared/.claude-plugin/plugin.json": JSON.stringify(
+          { name: "shared", description: "Shares." },
+          null,
+          2,
+        ),
+        "plugins/shared/x.md": "# X\n",
+        "plugins/demo/skills/audit/SKILL.md": `${COMPLIANT_SKILL}\nRead [x](../../../shared/x.md).\n`,
+      }),
+    ).toEqual([
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "links to ../../../shared/x.md. It resolves to plugins/shared/x.md, outside plugins/demo/. Install copies the plugin alone: move the file into the plugin, or commit a symlink inside it that points at the file. An agent reads the skill and never follows a link: write its path from `${CLAUDE_PLUGIN_ROOT}` in backticks. Claude Code resolves the path when it loads the skill.",
+      },
+      {
+        file: "plugins/demo/skills/audit/SKILL.md",
+        line: 10,
+        message:
+          "reads ../../../shared/x.md, which resolves to plugins/shared/x.md, outside plugins/demo/. Install copies the plugin alone, so the path breaks for users. Move the file into the plugin, or commit a symlink inside the plugin that points at it.",
       },
     ]);
   });
@@ -959,6 +1084,27 @@ describe("validatePlugins", () => {
           "reads ../../../scripts/temp-repo, which resolves to scripts/temp-repo, outside plugins/demo/. Install copies the plugin alone, so the path breaks for users. Move the file into the plugin, or commit a symlink inside the plugin that points at it.",
       },
     ]);
+  });
+
+  test("flags a plugin symlink whose target is missing", async () => {
+    const root = await tempRepo(COMPLIANT);
+
+    try {
+      await symlink(
+        "../../shared/gone.md",
+        join(root, "plugins/demo/notes.md"),
+      );
+
+      expect((await validatePlugins(root)).problems).toEqual([
+        {
+          file: "plugins/demo/notes.md",
+          message:
+            "links to ../../shared/gone.md, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.",
+        },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("flags a plugin.json that is not an object", async () => {

@@ -15,6 +15,36 @@ export function pluginNames(paths: string[]): string[] {
   ].toSorted();
 }
 
+// The folder at a plugin's root that Claude Code unpacks its MCP bundles
+// into.
+const BUNDLE_CACHE = ".mcpb-cache";
+
+// The names Claude Code keeps for its own records at a plugin's root in
+// its cache. Install leaves them out of the copy.
+const INSTALL_RECORDS = new Set([
+  ".claude-plugin-link",
+  ".in_use",
+  ".orphaned_at",
+]);
+
+/**
+ * A name as Claude Code compares a reserved one: under any case and
+ * without trailing dots or spaces, as some file systems read it.
+ */
+function foldedName(name: string): string {
+  return name.toLowerCase().replace(/[. ]+$/, "");
+}
+
+/** Whether a name at a plugin's root names its bundle cache. */
+export function isBundleCache(name: string): boolean {
+  return foldedName(name) === BUNDLE_CACHE;
+}
+
+/** Whether a name at a plugin's root is one install leaves out. */
+export function isInstallRecord(name: string): boolean {
+  return INSTALL_RECORDS.has(foldedName(name));
+}
+
 export function manifestPath(name: string): string {
   return `plugins/${name}/.claude-plugin/plugin.json`;
 }
@@ -155,7 +185,7 @@ export function validatePluginManifests(
   });
 }
 
-const MARKETPLACE = ".claude-plugin/marketplace.json";
+export const MARKETPLACE = ".claude-plugin/marketplace.json";
 
 // Where GitHub shows a plugin's directory, for the marketplace homepage.
 const TREE_URL = "https://github.com/publicala/claude-plugins/tree/main";

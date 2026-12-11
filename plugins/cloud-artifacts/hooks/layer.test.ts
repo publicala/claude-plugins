@@ -2585,8 +2585,9 @@ describe("layer.sh plugins", () => {
 });
 
 // The real CLI, in a profile of its own. It needs no login for these calls.
-// CI installs a pinned release (ci.yml, Install Claude Code), so the test
-// fails there without one, and runs wherever else claude is on PATH.
+// CI installs a pinned release (.github/scripts/install-claude-code.sh),
+// so the test fails there without one, and runs wherever else claude is
+// on PATH.
 const realClaude = Bun.which("claude");
 const requiresRealClaude = process.env["CI"] === "true";
 

@@ -130,4 +130,31 @@ describe("repoPaths", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test("drops a tracked path under a directory a symlink has replaced, and keeps the link", async () => {
+    const root = await tempRepo({
+      "a.md": "",
+      "docs/b.md": "",
+      "notes/b.md": "",
+    });
+    const git = (...args: string[]) =>
+      Bun.spawnSync(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+        {
+          cwd: root,
+          env: cwdGitEnvironment(),
+        },
+      );
+
+    try {
+      git("add", ".");
+      git("commit", "--quiet", "--message", "init");
+      await rm(join(root, "docs"), { recursive: true });
+      await symlink("notes", join(root, "docs"));
+
+      expect(repoPaths(root)).toEqual(["a.md", "docs", "notes/b.md"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

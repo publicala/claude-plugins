@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 
-import { findEscapingPaths, validatePluginPaths } from "./plugin-paths";
+import {
+  findEscapingPaths,
+  leavesDirectory,
+  validatePluginPaths,
+} from "./plugin-paths";
 import { tempRepo } from "./temp-repo";
 
 const SKILL = "plugins/demo/skills/audit/SKILL.md";
@@ -57,6 +61,150 @@ describe("findEscapingPaths", () => {
       "5 reads ${CLAUDE_PLUGIN_ROOT}/..",
       "6 reads ${CLAUDE_SKILL_DIR}/../../../x",
     ]);
+  });
+
+  test("reads a link definition that a list item or a quote indents, never one in an indented code block", () => {
+    expect(
+      escapes("plugins/demo/references/guide.md", [
+        "- Read [the notes][notes].",
+        "",
+        "    [notes]: ../../shared/notes.md",
+        "",
+        "> See [the tasks][tasks].",
+        ">",
+        "> [tasks]: ../../shared/tasks.md",
+        "",
+        "Write a definition like this one:",
+        "",
+        "    [example]: ../../shared/example.md",
+      ]),
+    ).toEqual([
+      "3 reads ../../shared/notes.md",
+      "7 reads ../../shared/tasks.md",
+    ]);
+  });
+
+  test("reads a destination the parser can't place, without a line", () => {
+    expect(
+      findEscapingPaths(
+        "plugins/demo/references/guide.md",
+        "> See [the README][readme].\n>\n> [readme]:\n> ../../blueprint/README.md\n",
+      ),
+    ).toEqual([
+      {
+        line: undefined,
+        message: `reads ../../blueprint/README.md, which resolves to plugins/blueprint/README.md, outside plugins/demo/. ${FIX}`,
+      },
+    ]);
+  });
+
+  test("keeps the line of a destination the parser can't place, from the pattern's match", () => {
+    expect(
+      escapes(SKILL, [
+        "Read [the notes](",
+        "        ../../../../shared/x.md).",
+      ]),
+    ).toEqual(["2 reads ../../../../shared/x.md"]);
+  });
+
+  test("keeps the line of a destination in <> the parser can't place, with its spaces", () => {
+    expect(
+      escapes(SKILL, [
+        "Read [the notes](",
+        "        <../../../../shared/my notes.md>).",
+      ]),
+    ).toEqual(["2 reads ../../../../shared/my notes.md"]);
+  });
+
+  test("reads no link example in a code block a quote holds", () => {
+    expect(
+      escapes(SKILL, [
+        "> ```md",
+        "> Read [the notes](<../../../../shared/my notes.md>).",
+        "> Read [the tasks](../../../../shared/tasks.md).",
+        "> ```",
+      ]),
+    ).toEqual([]);
+  });
+
+  test("reads no definition in a code block a list item opens", () => {
+    expect(
+      escapes(SKILL, [
+        "- ```md",
+        "  [example]: <folder name/../../../../../README.md>",
+        "  ```",
+      ]),
+    ).toEqual([]);
+  });
+
+  test("reads the whole destination of a definition no link uses, before a code block left open", () => {
+    expect(
+      escapes(SKILL, [
+        "[notes]: ../../../../shared/notes(draft).md",
+        "",
+        "```md",
+        "Still open.",
+      ]),
+    ).toEqual(["1 reads ../../../../shared/notes(draft).md"]);
+  });
+
+  test("reads a definition no link uses whose label holds a code span", () => {
+    expect(
+      escapes(SKILL, ["[The `prune` guide]: ../../../../shared/guide.md"]),
+    ).toEqual(["1 reads ../../../../shared/guide.md"]);
+  });
+
+  test("names no line for a destination the parser can't place that a code example repeats", () => {
+    expect(
+      escapes(SKILL, [
+        "> Read [the notes](",
+        ">   ../../../../shared/x.md).",
+        "",
+        "> ```md",
+        "> Read [the notes](../../../../shared/x.md).",
+        "> ```",
+      ]),
+    ).toEqual(["undefined reads ../../../../shared/x.md"]);
+  });
+
+  test("reads many unused definitions with one parse", () => {
+    const definitions = Array.from({ length: 5000 }, (_, index) =>
+      index % 2 === 0
+        ? `[link-${index}]: ./notes/${index}.md`
+        : `[link-${index}]: https://example.com/notes/${index}.md`,
+    );
+    const started = performance.now();
+
+    expect(escapes(SKILL, definitions)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  test("reads a definition past an earlier one with the same label", () => {
+    expect(
+      escapes(SKILL, [
+        "[guide]: ./guide.md",
+        "[guide]: ../../../../shared/guide.md",
+      ]),
+    ).toEqual(["2 reads ../../../../shared/guide.md"]);
+  });
+
+  test("reads a definition two links share once", () => {
+    expect(
+      escapes(SKILL, [
+        "Read [one][x] and [two][x].",
+        "",
+        "[x]: ../../../../shared/x.md",
+      ]),
+    ).toEqual(["3 reads ../../../../shared/x.md"]);
+  });
+
+  test("reads only a whole .. segment as the parent directory", () => {
+    expect(
+      findEscapingPaths(
+        "plugins/demo/references/guide.md",
+        "Read [the notes](../..notes.md).",
+      ),
+    ).toEqual([]);
   });
 
   test("reads module specifiers and paths built on the file's directory in code, never a string of data", () => {
@@ -313,5 +461,13 @@ describe("validatePluginPaths", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("leavesDirectory", () => {
+  test("is true only for a path that starts at the parent", () => {
+    expect(
+      ["..", "../x", "..x", "x/..", "."].map((path) => leavesDirectory(path)),
+    ).toEqual([true, true, false, false, false]);
   });
 });

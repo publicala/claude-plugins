@@ -6,11 +6,17 @@ import { join, posix } from "node:path";
 import { type Node, parseTree } from "jsonc-parser";
 
 import { type Finding, lineAt, type Annotation } from "./workflow-command";
+import { locatedLinkTargets, readDestinationsAt } from "./markdown-links";
 import { isShellScript } from "./shell-scripts";
 import { unquoteSkillVariables } from "./skill-variables";
 import { readTypeScript } from "./typescript-source";
 
 const SCANNED = /\.(?:ts|md|json|html|css)$/;
+
+/** Whether a path relative to a directory leads out of it. */
+export function leavesDirectory(relativePath: string): boolean {
+  return relativePath === ".." || relativePath.startsWith("../");
+}
 
 // A path behind a variable Claude Code expands, anywhere in a file.
 const VARIABLE_PATH = /\$\{(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\}[\w.@~+/-]*/g;
@@ -30,8 +36,15 @@ const SCRIPT_DIRECTORY_PATH = new RegExp(
 // line where it was.
 const SHELL_COMMENT = /^[ \t]*#.*$/gm;
 
-// A Markdown link or image destination, inline or in a definition.
-const LINK_DESTINATION = /(?:\]\(\s*<?|^ {0,3}\[[^\]]+\]:\s*<?)([^\s)>]+)/gm;
+// A Markdown link or image destination: in <>, which may hold spaces, or
+// bare, up to a space or the closing parenthesis.
+const LINK_DESTINATION =
+  /\]\(\s*(?:<(?<inBrackets>[^<>\n]+)>|<?(?<bare>[^\s)>]+))/dg;
+
+// A top-level link definition: its label, and its destination in <> or
+// bare, up to a space.
+const LINK_DEFINITION =
+  /^ {0,3}\[(?<label>[^\]]+)\]:\s*(?:<(?<inBrackets>[^<>\n]+)>|(?<bare>\S+))/dgm;
 
 // The plugin.json keys that hold component paths, per
 // https://code.claude.com/docs/en/plugins-reference#fields. Each takes a
@@ -78,7 +91,8 @@ const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
 const HTML_REFERENCE = /\b(?:src|href)\s*=\s*(["'])([^"'\n]+)\1/g;
 
 interface Reference {
-  index: number;
+  // Where the path starts, when the parser could place it.
+  index: number | undefined;
   written: string;
   // The directory the path resolves from, relative to the repository root.
   base: string | undefined;
@@ -133,7 +147,7 @@ export function findEscapingPaths(path: string, text: string): Finding[] {
 
   return references
     .filter(({ relativePath }) => relativePath.split("/").includes(".."))
-    .toSorted((a, b) => a.index - b.index)
+    .toSorted((a, b) => (a.index ?? -1) - (b.index ?? -1))
     .flatMap(({ index, written, base, relativePath }) => {
       // An absolute path or a URL's path names no file in the plugin.
       if (
@@ -146,13 +160,13 @@ export function findEscapingPaths(path: string, text: string): Finding[] {
 
       const resolved = posix.join(base, relativePath);
 
-      if (!posix.relative(pluginRoot, resolved).startsWith("..")) {
+      if (!leavesDirectory(posix.relative(pluginRoot, resolved))) {
         return [];
       }
 
       return [
         {
-          line: lineAt(source, index),
+          line: index === undefined ? undefined : lineAt(source, index),
           message: `reads ${written}, which resolves to ${resolved}, outside ${pluginRoot}/. Install copies the plugin alone, so the path breaks for users. Move the file into the plugin, or commit a symlink inside the plugin that points at it.`,
         },
       ];
@@ -164,36 +178,19 @@ function fileReferences(
   source: string,
   directory: string,
 ): Reference[] {
-  const relativeTo = (
-    pattern: RegExp,
-    group: number,
-    ignored?: RegExp,
-  ): Reference[] =>
-    [
-      ...(ignored === undefined
-        ? source
-        : source.replaceAll(ignored, (code) => code.replaceAll(/[^\n]/g, " "))
-      ).matchAll(pattern),
-    ].map((match) => {
-      const written = match[group] ?? "";
-
-      return {
-        index: match.index,
-        written,
-        base: directory,
-        relativePath: written.split("#")[0] ?? "",
-      };
-    });
-
   if (path.endsWith(".md")) {
-    return relativeTo(LINK_DESTINATION, 1, MARKDOWN_CODE).filter(
-      ({ written }) =>
-        !written.startsWith("${") && !/^[a-z][a-z0-9+.-]*:/i.test(written),
-    );
+    return markdownReferences(source, directory);
   }
 
   if (path.endsWith(".html")) {
-    return relativeTo(HTML_REFERENCE, 2);
+    return [...source.matchAll(HTML_REFERENCE)].map(
+      ({ 2: written = "", index }) => ({
+        index,
+        written,
+        base: directory,
+        relativePath: written.split("#")[0] ?? "",
+      }),
+    );
   }
 
   if (path.endsWith(".css")) {
@@ -231,6 +228,80 @@ function fileReferences(
   }
 
   return codeReferences(source, directory);
+}
+
+/**
+ * Whether a link destination names a file in the plugin: a URL or a
+ * variable Claude Code substitutes names none.
+ */
+function isLocalPath(written: string): boolean {
+  return !written.startsWith("${") && !/^[a-z][a-z0-9+.-]*:/i.test(written);
+}
+
+/**
+ * The link destinations in a Markdown file, each at the index where it
+ * starts when that is known: every one the parser reads, a definition
+ * that a list item or a quote indents included, and a top-level
+ * definition no link uses, which an agent still reads.
+ */
+function markdownReferences(source: string, directory: string): Reference[] {
+  const masked = source.replaceAll(MARKDOWN_CODE, (code) =>
+    code.replaceAll(/[^\n]/g, " "),
+  );
+  // The mask keeps each index, so the source's own text, code spans and
+  // all, is read where the mask matched.
+  const read = (range: [number, number] | undefined) =>
+    range === undefined ? undefined : source.slice(...range);
+  const matched = [LINK_DESTINATION, LINK_DEFINITION].flatMap((pattern) =>
+    [...masked.matchAll(pattern)].map(({ indices }) => {
+      const destination =
+        indices?.groups?.["inBrackets"] ?? indices?.groups?.["bare"];
+
+      return {
+        index: destination?.[0] ?? 0,
+        written: read(destination) ?? "",
+        label: indices?.groups?.["label"],
+      };
+    }),
+  );
+  const parsed = locatedLinkTargets(source).map(({ target, index }) => ({
+    index,
+    written: target,
+  }));
+  // The parser's reading of a destination wins over the pattern's. The
+  // pattern adds the line of a destination the parser reads but can't
+  // place, and a top-level definition no link uses, once the parser
+  // confirms the match. Any other match is no link, such as an example in
+  // code.
+  const placed = parsed.filter(({ index }) => index !== undefined);
+  const placedIndexes = new Set(placed.map(({ index }) => index));
+  const unplacedTargets = new Set(
+    parsed
+      .filter(({ index }) => index === undefined)
+      .map(({ written }) => written),
+  );
+  const candidates = matched.filter(
+    ({ index, written, label }) =>
+      !placedIndexes.has(index) &&
+      (label !== undefined || unplacedTargets.has(written)) &&
+      isLocalPath(written),
+  );
+  const confirmed = readDestinationsAt(source, candidates);
+  const fromPattern = candidates.filter(({ index }) => confirmed.has(index));
+  const unplaced = parsed.filter(
+    ({ index, written }) =>
+      index === undefined &&
+      !fromPattern.some((match) => match.written === written),
+  );
+
+  return [...placed, ...unplaced, ...fromPattern]
+    .filter(({ written }) => isLocalPath(written))
+    .map(({ index, written }) => ({
+      index,
+      written,
+      base: directory,
+      relativePath: written.split("#")[0] ?? "",
+    }));
 }
 
 /**
