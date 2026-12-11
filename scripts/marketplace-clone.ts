@@ -15,10 +15,9 @@ import {
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import { isBundleCache, pluginNames } from "./plugin-manifests";
-import { leavesDirectory } from "./plugin-paths";
 import { repoPaths } from "./repo-files";
 import type { Annotation } from "./workflow-command";
 
@@ -152,7 +151,15 @@ export function writeClone(
 }
 
 function isWithin(directory: string, path: string): boolean {
-  return !leavesDirectory(relative(directory, path));
+  const fromDirectory = relative(directory, path);
+
+  // relative() writes the system's separator, and on Windows an absolute
+  // path for one on another drive.
+  return !(
+    fromDirectory === ".." ||
+    fromDirectory.startsWith(`..${sep}`) ||
+    isAbsolute(fromDirectory)
+  );
 }
 
 /** A path's real path, when it resolves inside the directory. */
