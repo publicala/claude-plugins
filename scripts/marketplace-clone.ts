@@ -81,7 +81,11 @@ function isWithin(directory: string, path: string): boolean {
   return !leavesDirectory(relative(directory, path));
 }
 
-/** Counts one more file or directory a copy writes, up to its limit. */
+/**
+ * Counts one more file or directory a copy writes, up to its limit. Each
+ * copy reads a directory in name order, so the limit stops it at the same
+ * path on every system.
+ */
 function spend(budget: CopyBudget, root: string, path: string): void {
   budget.left -= 1;
 
@@ -169,15 +173,16 @@ function copyAsInstalled(
   ): void => {
     mkdirSync(copy, { recursive: true });
 
-    for (const entry of readdirSync(source, { withFileTypes: true })) {
-      const from = join(source, entry.name);
-      const to = join(copy, entry.name);
+    for (const name of readdirSync(source).toSorted()) {
+      const from = join(source, name);
+      const to = join(copy, name);
+      const stats = lstatSync(from);
 
       spend(budget, clone, from);
 
-      if (entry.isSymbolicLink()) {
+      if (stats.isSymbolicLink()) {
         copyLink(root, from, to, followed);
-      } else if (entry.isDirectory()) {
+      } else if (stats.isDirectory()) {
         copyTree(root, from, to, followed);
       } else {
         copyFileSync(from, to);
@@ -230,7 +235,7 @@ function copyAsRead(
 
   mkdirSync(destination, { recursive: true });
 
-  for (const entry of readdirSync(real)) {
+  for (const entry of readdirSync(real).toSorted()) {
     copyAsRead(
       root,
       join(real, entry),
