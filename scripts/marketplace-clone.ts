@@ -90,8 +90,8 @@ function realPathWithin(directory: string, path: string): string | undefined {
  * Copies a plugin from a clone as install copies it. A link that points
  * inside the directory being copied stays a link. Any other link is
  * replaced by a copy of its target, which is copied by the same rules,
- * unless the target is missing, holds the link, or holds a directory the
- * copy is already inside: install leaves those out.
+ * unless the target is missing, holds the link, or is a directory the
+ * copy is already following: install leaves those out.
  */
 function copyAsInstalled(
   clone: string,
@@ -110,7 +110,10 @@ function copyAsInstalled(
   ): void => {
     const file = relative(clone, source);
     const directory = dirname(source);
-    const target = resolve(directory, readlinkSync(source));
+    const real = realPathWithin(clone, source);
+    // Install resolves a link as the system does, and one that leads
+    // nowhere as it is written.
+    const target = real ?? resolve(directory, readlinkSync(source));
 
     if (isWithin(root, target)) {
       symlinkSync(relative(directory, target) || ".", copy);
@@ -118,8 +121,6 @@ function copyAsInstalled(
 
       return;
     }
-
-    const real = realPathWithin(clone, source);
 
     if (real === undefined) {
       problems.push({ file, plugin, kind: "unfollowed" });
@@ -133,8 +134,8 @@ function copyAsInstalled(
       return;
     }
 
-    // A directory the copy is following holds this link already.
-    if (followed.some((inside) => isWithin(real, inside))) {
+    // A link back to a directory the copy is following would copy forever.
+    if (followed.includes(real)) {
       return;
     }
 
@@ -181,19 +182,28 @@ function copyAsInstalled(
 
 /**
  * Copies an installed plugin as Claude Code reads it: it follows a link
- * that points inside the plugin, so the copy holds the target there.
- * Every other link stays out of the copy: validateLinkTargets names it.
+ * that points inside the plugin, so the copy holds the target there. A
+ * link back to a directory the copy is inside stays a link, so a path
+ * through it still reads a file. Every other link stays out of the copy:
+ * validateLinkTargets names it.
  */
 function copyAsRead(
   root: string,
   source: string,
   destination: string,
-  ancestors: string[] = [],
+  inside = new Map<string, string>(),
 ): void {
   const real = realPathWithin(root, source);
 
-  // A directory link back to an ancestor would copy forever.
-  if (real === undefined || ancestors.includes(real)) {
+  if (real === undefined) {
+    return;
+  }
+
+  const copyOfReal = inside.get(real);
+
+  if (copyOfReal !== undefined) {
+    symlinkSync(relative(dirname(destination), copyOfReal) || ".", destination);
+
     return;
   }
 
@@ -206,10 +216,12 @@ function copyAsRead(
   mkdirSync(destination, { recursive: true });
 
   for (const entry of readdirSync(real)) {
-    copyAsRead(root, join(real, entry), join(destination, entry), [
-      ...ancestors,
-      real,
-    ]);
+    copyAsRead(
+      root,
+      join(real, entry),
+      join(destination, entry),
+      new Map([...inside, [real, destination]]),
+    );
   }
 }
 

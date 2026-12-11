@@ -42,7 +42,13 @@ async function sharingRepo(): Promise<string> {
       "shared/notes.md": "# Notes\n",
       "shared/hooks/hooks.json": "{}\n",
       "other/o.md": "# Other\n",
+      "chain/a/a.md": "# A\n",
+      "chain/a/sub/s.md": "# Sub\n",
+      "chain/b/b.md": "# B\n",
       "plugins/demo/README.md": "# Demo\n",
+      "plugins/demo/config.json": '{ "at": "root" }\n',
+      "plugins/demo/sub/config.json": '{ "at": "sub" }\n',
+      "plugins/demo/sub/deep/d.md": "# Deep\n",
     }),
   );
   const link = (target: string, path: string) =>
@@ -63,6 +69,13 @@ async function sharingRepo(): Promise<string> {
   await link("../..", "plugins/demo/up");
   await link("..", "plugins/demo/parent");
   await link("../../shared/gone.md", "plugins/demo/gone.md");
+  // A .. after a directory link leaves the link's target.
+  await link("sub/deep", "plugins/demo/alias");
+  await link("alias/../config.json", "plugins/demo/x.json");
+  // Links that lead from one shared directory to the other and back.
+  await link("../../b", "chain/a/sub/to-b");
+  await link("../a", "chain/b/to-a");
+  await link("../../chain/a/sub", "plugins/demo/chain");
 
   return root;
 }
@@ -194,19 +207,28 @@ describe("stageInstall", () => {
             "utf8",
           ),
           "README.md": "# Demo\n",
+          "chain/s.md": "# Sub\n",
+          "chain/to-b/b.md": "# B\n",
+          "chain/to-b/to-a/a.md": "# A\n",
+          "chain/to-b/to-a/sub/s.md": "# Sub\n",
+          "config.json": '{ "at": "root" }\n',
           "hooks/hooks.json": "{}\n",
           "hooks/other/o.md": "# Other\n",
           "hooks/out.md": "# Notes\n",
           "references/notes.md": "# Notes\n",
+          "sub/config.json": '{ "at": "sub" }\n',
+          "sub/deep/d.md": "# Deep\n",
         };
 
         expect(plugins).toEqual(["demo"]);
         expect(tree(join(installed, "plugins/demo"))).toEqual({
           ...plugin,
+          alias: "-> sub/deep",
           "guide.md": "-> README.md",
           "hooks/broken.md": "-> gone.md",
           "hooks/inner/back": "-> ..",
           loop: "-> .",
+          "x.json": "-> sub/config.json",
         });
         expect(tree(readable)).toEqual({
           ".claude-plugin/marketplace.json": readFileSync(
@@ -214,9 +236,14 @@ describe("stageInstall", () => {
             "utf8",
           ),
           ...Object.fromEntries(
-            Object.entries({ ...plugin, "guide.md": "# Demo\n" }).map(
-              ([path, text]) => [`plugins/demo/${path}`, text],
-            ),
+            Object.entries({
+              ...plugin,
+              "alias/d.md": "# Deep\n",
+              "guide.md": "# Demo\n",
+              "hooks/inner/back": "-> ..",
+              loop: "-> .",
+              "x.json": '{ "at": "sub" }\n',
+            }).map(([path, text]) => [`plugins/demo/${path}`, text]),
           ),
         });
       } finally {
