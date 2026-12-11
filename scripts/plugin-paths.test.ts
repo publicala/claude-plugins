@@ -107,6 +107,15 @@ describe("findEscapingPaths", () => {
     ).toEqual(["2 reads ../../../../shared/x.md"]);
   });
 
+  test("keeps the line of a destination in <> the parser can't place, with its spaces", () => {
+    expect(
+      escapes(SKILL, [
+        "Read [the notes](",
+        "        <../../../../shared/my notes.md>).",
+      ]),
+    ).toEqual(["2 reads ../../../../shared/my notes.md"]);
+  });
+
   test("reads a definition two links share once", () => {
     expect(
       escapes(SKILL, [

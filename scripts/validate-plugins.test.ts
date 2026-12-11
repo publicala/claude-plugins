@@ -6,6 +6,7 @@ import type { Annotation } from "./workflow-command";
 import {
   locatedCodeSpans,
   main,
+  validateBundleCaches,
   validateFrontmatter,
   validateLinks,
   validateBareSkillPaths,
@@ -13,6 +14,7 @@ import {
   validateSkillLinks,
   validateSkillPaths,
 } from "./validate-plugins";
+import { repoFiles } from "./repo-files";
 import { tempRepo } from "./temp-repo";
 
 const SKILL = "/repo/plugins/demo/skills/audit/SKILL.md";
@@ -727,6 +729,9 @@ const authoredManifest = (name: string): string =>
     2,
   );
 
+const inBundleCache = (cache: string): string =>
+  `is in ${cache}, the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.`;
+
 describe("validatePlugins", () => {
   test("passes on this repository", async () => {
     const result = await validatePlugins(join(import.meta.dir, ".."));
@@ -738,6 +743,40 @@ describe("validatePlugins", () => {
 
   test("passes on the compliant fixture", async () => {
     expect(await problemsIn({})).toEqual([]);
+  });
+
+  test("names each file a plugin keeps in its bundle cache, under any case", async () => {
+    const root = await tempRepo({
+      "plugins/demo/.mcpb-cache/hooks.json": "{}\n",
+      "plugins/demo/.MCPB-Cache./x.json": "{}\n",
+      "plugins/demo/hooks/.mcpb-cache/y.json": "{}\n",
+      "plugins/demo/.mcpb-caches/z.json": "{}\n",
+      "plugins/demo/README.md": "# Demo\n",
+    });
+
+    try {
+      await symlink(
+        "../README.md",
+        join(root, "plugins/demo/.mcpb-cache/readme.md"),
+      );
+
+      expect(validateBundleCaches(repoFiles(root))).toEqual([
+        {
+          file: "plugins/demo/.MCPB-Cache./x.json",
+          message: inBundleCache(".MCPB-Cache."),
+        },
+        {
+          file: "plugins/demo/.mcpb-cache/hooks.json",
+          message: inBundleCache(".mcpb-cache"),
+        },
+        {
+          file: "plugins/demo/.mcpb-cache/readme.md",
+          message: inBundleCache(".mcpb-cache"),
+        },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("checks the links in every Markdown file git would commit, never ignored ones", async () => {

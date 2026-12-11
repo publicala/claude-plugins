@@ -17,7 +17,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 
-import { pluginNames } from "./plugin-manifests";
+import { isBundleCache, pluginNames } from "./plugin-manifests";
 import { leavesDirectory } from "./plugin-paths";
 import { repoPaths } from "./repo-files";
 import type { Annotation } from "./workflow-command";
@@ -37,9 +37,6 @@ export interface CopyLimits {
 }
 
 const COPY_LIMITS: CopyLimits = { entries: 100_000, bytes: 1024 ** 3 };
-
-// The directory at a plugin's root that its MCP bundles unpack into.
-const BUNDLE_CACHE = ".mcpb-cache";
 
 const REPEATED_DIRECTORIES =
   "Links that lead to the same directories repeat them in the copy: link to each directory once.";
@@ -258,15 +255,10 @@ function copyAsInstalled(
   return problems;
 }
 
-/**
- * Whether the path is in the plugin's bundle cache. The CLI reads a name
- * as the cache under any case and with trailing dots or spaces, as some
- * file systems do.
- */
 function isInBundleCache(plugin: string, path: string): boolean {
   const [top = ""] = relative(plugin, path).split(sep);
 
-  return top.toLowerCase().replace(/[. ]+$/, "") === BUNDLE_CACHE;
+  return isBundleCache(top);
 }
 
 /**

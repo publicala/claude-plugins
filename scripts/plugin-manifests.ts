@@ -15,6 +15,19 @@ export function pluginNames(paths: string[]): string[] {
   ].toSorted();
 }
 
+// The folder at a plugin's root that Claude Code unpacks its MCP bundles
+// into.
+export const BUNDLE_CACHE = ".mcpb-cache";
+
+/**
+ * Whether a folder name at a plugin's root names its bundle cache. The
+ * CLI reads it under any case and with trailing dots or spaces, as some
+ * file systems do.
+ */
+export function isBundleCache(name: string): boolean {
+  return name.toLowerCase().replace(/[. ]+$/, "") === BUNDLE_CACHE;
+}
+
 export function manifestPath(name: string): string {
   return `plugins/${name}/.claude-plugin/plugin.json`;
 }

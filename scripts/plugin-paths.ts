@@ -37,8 +37,9 @@ const SCRIPT_DIRECTORY_PATH = new RegExp(
 const SHELL_COMMENT = /^[ \t]*#.*$/gm;
 
 // A Markdown link or image destination, inline or in a top-level
-// definition.
-const LINK_DESTINATION = /(?:\]\(\s*<?|^ {0,3}\[[^\]]+\]:\s*<?)([^\s)>]+)/gm;
+// definition: in <>, which may hold spaces, or bare.
+const LINK_DESTINATION =
+  /(?:\]\(\s*|^ {0,3}\[[^\]]+\]:\s*)(?:<([^<>\n]+)>|<?([^\s)>]+))/dgm;
 
 // The plugin.json keys that hold component paths, per
 // https://code.claude.com/docs/en/plugins-reference#fields. Each takes a
@@ -235,18 +236,17 @@ function markdownReferences(source: string, directory: string): Reference[] {
     code.replaceAll(/[^\n]/g, " "),
   );
   const matched = [...masked.matchAll(LINK_DESTINATION)].map(
-    ({ 0: match, 1: written = "", index }) => ({
-      index: index + match.length - written.length,
-      written,
+    ({ 1: inBrackets, 2: bare, indices }) => ({
+      index: (indices?.[1] ?? indices?.[2])?.[0] ?? 0,
+      written: inBrackets ?? bare ?? "",
     }),
   );
   const parsed = locatedLinkTargets(source).map(({ target, index }) => ({
     index,
     written: target,
   }));
-  // The parser's reading of a destination wins over the pattern's, which
-  // stops at a space inside <>. Where the parser can't place one, the
-  // pattern's match of it gives its line.
+  // The parser's reading of a destination wins over the pattern's. Where
+  // the parser can't place one, the pattern's match of it gives its line.
   const placed = parsed.filter(({ index }) => index !== undefined);
   const placedIndexes = new Set(placed.map(({ index }) => index));
   const fromPattern = matched.filter(({ index }) => !placedIndexes.has(index));

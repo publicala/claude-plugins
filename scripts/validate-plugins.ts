@@ -16,6 +16,7 @@ import {
   type Annotation,
 } from "./workflow-command";
 import {
+  isBundleCache,
   pluginNames,
   validateMarketplace,
   validatePluginManifests,
@@ -471,6 +472,26 @@ function validateDescription(value: unknown, lines: string[]): Finding[] {
   return [];
 }
 
+/**
+ * Names each file a plugin commits in its bundle cache, which Claude Code
+ * may overwrite when it unpacks the plugin's MCP bundles, and write
+ * through when it is a link.
+ */
+export function validateBundleCaches(files: string[]): Annotation[] {
+  return files.flatMap((file) => {
+    const cache = /^plugins\/[^/]+\/([^/]+)\/./.exec(file)?.[1];
+
+    return cache !== undefined && isBundleCache(cache)
+      ? [
+          {
+            file,
+            message: `is in ${cache}, the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.`,
+          },
+        ]
+      : [];
+  });
+}
+
 export async function validatePlugins(root: string): Promise<{
   checked: { markdown: number; plugins: number };
   problems: Annotation[];
@@ -506,6 +527,7 @@ export async function validatePlugins(root: string): Promise<{
       ...validatePluginManifests(root, plugins),
       ...validateMarketplace(root, plugins),
       ...validatePostinstall(root, files),
+      ...validateBundleCaches(files),
       ...(await validatePluginPaths(root, files)),
       ...(await validateLinkTargets(root)),
     ],
