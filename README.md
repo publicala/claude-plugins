@@ -47,14 +47,14 @@ Everything listed here is distributed publicly. Additions and changes need appro
 
 ## Development
 
-Scripts are TypeScript run with [Bun](https://bun.sh), at the version `packageManager` in `package.json` pins. Install the toolchain once, then run every gate CI runs:
+Scripts are TypeScript run with [Bun](https://bun.sh), at the version `packageManager` in `package.json` pins. One gate also runs the `claude` on your PATH, so install [Claude Code](https://code.claude.com/docs/en/setup) too. CI runs the release that `.github/scripts/install-claude-code.sh` pins. Install the toolchain once, then run every gate CI runs:
 
 ```bash
 bun install
 bun run check
 ```
 
-`bun install` also installs the packages of plugins that carry their own (`postinstall` in `package.json`), and the git hooks (`lefthook.yml`): a commit fixes what Oxlint can in its staged TypeScript, formats its staged files with oxfmt and its staged shell scripts with shfmt, and lints its staged Markdown with markdownlint. `bun run check` runs oxfmt and shfmt, Oxlint with type-aware rules, ShellCheck with the settings in `.shellcheckrc`, `tsc` (twice: the Bun scripts, then the page scripts against the DOM in `tsconfig.browser.json`), the JSON validation (every `*.json` and `*.jsonc` parses), the plugin validation (relative links in every Markdown file, each SKILL.md's frontmatter and bundled paths, every `plugin.json` against the marketplace and the root `postinstall`, and no plugin path above its root), markdownlint (the Markdown structure), the prose check (the mechanical writing rules in [CLAUDE.md](CLAUDE.md)), the restricted-names check (no file or path names a private project, matched by SHA-256 so the names stay out of this repo), and the tests with a coverage floor (`bunfig.test.toml`).
+`bun install` also installs the packages of plugins that carry their own (`postinstall` in `package.json`), and the git hooks (`lefthook.yml`): a commit fixes what Oxlint can in its staged TypeScript, formats its staged files with oxfmt and its staged shell scripts with shfmt, and lints its staged Markdown with markdownlint. `bun run check` runs oxfmt and shfmt, Oxlint with type-aware rules, ShellCheck with the settings in `.shellcheckrc`, `tsc` (twice: the Bun scripts, then the page scripts against the DOM in `tsconfig.browser.json`), the JSON validation (every `*.json` and `*.jsonc` parses), the plugin validation (relative links in every Markdown file, each SKILL.md's frontmatter and bundled paths, every `plugin.json` against the marketplace and the root `postinstall`, and no plugin path above its root), `claude plugin validate` on the marketplace and every plugin (each error and warning fails it, except the missing `version` that CLAUDE.md asks for), markdownlint (the Markdown structure), the prose check (the mechanical writing rules in [CLAUDE.md](CLAUDE.md)), the restricted-names check (no file or path names a private project, matched by SHA-256 so the names stay out of this repo), and the tests with a coverage floor (`bunfig.test.toml`).
 
 ## License
 
