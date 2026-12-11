@@ -12,6 +12,7 @@ import {
   type ValidationReport,
   validateWithClaude,
 } from "./claude-plugin-validate";
+import { MARKETPLACE, manifestPath } from "./plugin-manifests";
 import { tempRepo } from "./temp-repo";
 
 const MISSING_VERSION = {
@@ -234,29 +235,6 @@ describe("reportProblems", () => {
       ),
     ).toEqual([]);
   });
-
-  test("names the root as . when a finding is about the root itself", () => {
-    expect(
-      reportProblems(
-        "/repo",
-        report(
-          null,
-          {
-            file: "/repo",
-            errors: [{ path: "directory", message: "No manifest found." }],
-          },
-          { file: "/repo/hooks/hooks.json", warnings: [] },
-        ),
-      ),
-    ).toEqual([
-      {
-        file: ".",
-        line: undefined,
-        message:
-          "claude plugin validate reports an error at directory: No manifest found.",
-      },
-    ]);
-  });
 });
 
 /**
@@ -328,20 +306,14 @@ const passing = (file: string) =>
     contents: [],
   });
 
-const hooksReport = (root: string): FileReport =>
-  fileReport({
-    file: join(root, "plugins/demo/hooks/hooks.json"),
-    warnings: [{ path: "hooks", message: "Unknown hook event." }],
-  });
-
 describe("validateWithClaude", () => {
   test("validates the marketplace and every plugin, and passes the missing version", async () => {
     await withFakeClaude(
       (root) => ({
-        [root]: {
+        [join(root, MARKETPLACE)]: {
           stdout: passing(join(root, ".claude-plugin/marketplace.json")),
         },
-        [join(root, "plugins/demo")]: {
+        [join(root, manifestPath("demo"))]: {
           stdout: passing(
             join(root, "plugins/demo/.claude-plugin/plugin.json"),
           ),
@@ -356,30 +328,35 @@ describe("validateWithClaude", () => {
     );
   });
 
-  test("reports a finding two runs share once, in order of file and line", async () => {
+  test("validates each manifest by its path, and reports every run's findings in order of file and line", async () => {
     await withFakeClaude(
       (root) => ({
-        [root]: {
+        [join(root, MARKETPLACE)]: {
           stdout: JSON.stringify({
             manifest: {
-              file: join(root, ".claude-plugin/marketplace.json"),
+              file: join(root, MARKETPLACE),
               errors: [],
-              warnings: [],
+              warnings: [{ path: "description", message: "Too short." }],
             },
-            contents: [hooksReport(root)],
+            contents: [],
           }),
         },
-        [join(root, "plugins/demo")]: {
+        [join(root, manifestPath("demo"))]: {
           stdout: JSON.stringify({
             manifest: {
-              file: join(root, "plugins/demo/.claude-plugin/plugin.json"),
+              file: join(root, manifestPath("demo")),
               errors: [],
               warnings: [
                 { path: "bogus", message: "Unknown field 'bogus'." },
                 { path: "author.name", message: "Too short." },
               ],
             },
-            contents: [hooksReport(root)],
+            contents: [
+              fileReport({
+                file: join(root, "plugins/demo/hooks/hooks.json"),
+                warnings: [{ path: "hooks", message: "Unknown hook event." }],
+              }),
+            ],
           }),
         },
       }),
@@ -389,6 +366,7 @@ describe("validateWithClaude", () => {
             ({ file, line }) => [file, line],
           ),
         ).toEqual([
+          [".claude-plugin/marketplace.json", 3],
           ["plugins/demo/.claude-plugin/plugin.json", 5],
           ["plugins/demo/.claude-plugin/plugin.json", 7],
           ["plugins/demo/hooks/hooks.json", undefined],
@@ -400,8 +378,12 @@ describe("validateWithClaude", () => {
   test("names the command and its error output when claude prints no report it can read", async () => {
     await withFakeClaude(
       (root) => ({
-        [root]: { stdout: "", exitCode: 1, stderr: "unknown option --json" },
-        [join(root, "plugins/demo")]: {
+        [join(root, MARKETPLACE)]: {
+          stdout: "",
+          exitCode: 1,
+          stderr: "unknown option --json",
+        },
+        [join(root, manifestPath("demo"))]: {
           stdout: passing(
             join(root, "plugins/demo/.claude-plugin/plugin.json"),
           ),
@@ -410,7 +392,7 @@ describe("validateWithClaude", () => {
       async (root, claude) => {
         expect(await rejectionOf(validateWithClaude(root, claude))).toEqual(
           new Error(
-            `claude plugin validate --json . exited 1 without a report this check can read. Run it in ${root} to see why. Its error output: unknown option --json`,
+            `claude plugin validate --json .claude-plugin/marketplace.json exited 1 without a report this check can read. Run it in ${root} to see why. Its error output: unknown option --json`,
           ),
         );
       },
@@ -420,10 +402,10 @@ describe("validateWithClaude", () => {
   test("refuses an exit code that its report does not explain", async () => {
     await withFakeClaude(
       (root) => ({
-        [root]: {
+        [join(root, MARKETPLACE)]: {
           stdout: passing(join(root, ".claude-plugin/marketplace.json")),
         },
-        [join(root, "plugins/demo")]: {
+        [join(root, manifestPath("demo"))]: {
           stdout: passing(
             join(root, "plugins/demo/.claude-plugin/plugin.json"),
           ),
@@ -433,7 +415,7 @@ describe("validateWithClaude", () => {
       async (root, claude) => {
         expect(await rejectionOf(validateWithClaude(root, claude))).toEqual(
           new Error(
-            `claude plugin validate --json plugins/demo exited 1, and its report names no error. Run it in ${root} to see why. Its error output: (none)`,
+            `claude plugin validate --json plugins/demo/.claude-plugin/plugin.json exited 1, and its report names no error. Run it in ${root} to see why. Its error output: (none)`,
           ),
         );
       },
@@ -445,10 +427,10 @@ describe("main", () => {
   test("prints the Claude Code version and exits 0 when only the version is missing", async () => {
     await withFakeClaude(
       (root) => ({
-        [root]: {
+        [join(root, MARKETPLACE)]: {
           stdout: passing(join(root, ".claude-plugin/marketplace.json")),
         },
-        [join(root, "plugins/demo")]: {
+        [join(root, manifestPath("demo"))]: {
           stdout: passing(
             join(root, "plugins/demo/.claude-plugin/plugin.json"),
           ),
@@ -474,10 +456,10 @@ describe("main", () => {
   test("prints each problem as a GitHub annotation and exits 1", async () => {
     await withFakeClaude(
       (root) => ({
-        [root]: {
+        [join(root, MARKETPLACE)]: {
           stdout: passing(join(root, ".claude-plugin/marketplace.json")),
         },
-        [join(root, "plugins/demo")]: {
+        [join(root, manifestPath("demo"))]: {
           stdout: JSON.stringify({
             manifest: {
               file: join(root, "plugins/demo/.claude-plugin/plugin.json"),

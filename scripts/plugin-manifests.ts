@@ -155,7 +155,7 @@ export function validatePluginManifests(
   });
 }
 
-const MARKETPLACE = ".claude-plugin/marketplace.json";
+export const MARKETPLACE = ".claude-plugin/marketplace.json";
 
 // Where GitHub shows a plugin's directory, for the marketplace homepage.
 const TREE_URL = "https://github.com/publicala/claude-plugins/tree/main";

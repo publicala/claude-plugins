@@ -6,7 +6,12 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 
-import { lineOfPath, pluginNames } from "./plugin-manifests";
+import {
+  lineOfPath,
+  MARKETPLACE,
+  manifestPath,
+  pluginNames,
+} from "./plugin-manifests";
 import { repoFiles } from "./repo-files";
 import { type Annotation, errorAnnotation } from "./workflow-command";
 
@@ -125,7 +130,7 @@ export function reportProblems(
       ]
         .filter(({ issue }) => !MARKETPLACE_PLUGIN_PATH.test(issue.path))
         .map(({ issue, severity }) => ({
-          file: relative(root, file) || ".",
+          file: relative(root, file),
           line: lineOfIssue(file, issue.path),
           message: `claude plugin validate reports ${severity} at ${issue.path}: ${issue.message}`,
         })),
@@ -160,7 +165,7 @@ async function validateTarget(
     [claude, "plugin", "validate", "--json", target],
     root,
   );
-  const command = `claude plugin validate --json ${relative(root, target) || "."}`;
+  const command = `claude plugin validate --json ${relative(root, target)}`;
   const report = parseReport(stdout);
 
   if (report === undefined) {
@@ -183,7 +188,11 @@ async function validateTarget(
   return reportProblems(root, report);
 }
 
-/** Validates the marketplace at the root and each directory under plugins/. */
+/**
+ * Validates the marketplace manifest and each plugin's plugin.json. Given
+ * a directory, the CLI validates a marketplace.json over a plugin.json, so
+ * each run names its manifest.
+ */
 export async function validateWithClaude(
   root: string,
   claude: string,
@@ -192,31 +201,21 @@ export async function validateWithClaude(
   // names sits under it whether or not the CLI resolves links.
   const realRoot = realpathSync(root);
   const plugins = pluginNames(repoFiles(realRoot));
-  const targets = [
-    realRoot,
-    ...plugins.map((name) => join(realRoot, "plugins", name)),
-  ];
-
-  const targetProblems = await Promise.all(
-    targets.map((target) => validateTarget(realRoot, claude, target)),
+  const targets = [MARKETPLACE, ...plugins.map(manifestPath)].map((path) =>
+    join(realRoot, path),
   );
 
-  // The marketplace run also reports its plugins' hooks, and each plugin's
-  // own run reports them again.
-  const problems = new Map(
-    targetProblems
-      .flat()
-      .map((problem) => [
-        JSON.stringify([problem.file, problem.line, problem.message]),
-        problem,
-      ]),
+  const problems = await Promise.all(
+    targets.map((target) => validateTarget(realRoot, claude, target)),
   );
 
   return {
     plugins: plugins.length,
-    problems: [...problems.values()].toSorted(
-      (a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0),
-    ),
+    problems: problems
+      .flat()
+      .toSorted(
+        (a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0),
+      ),
   };
 }
 
