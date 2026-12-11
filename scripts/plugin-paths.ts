@@ -234,27 +234,29 @@ function markdownReferences(source: string, directory: string): Reference[] {
   const masked = source.replaceAll(MARKDOWN_CODE, (code) =>
     code.replaceAll(/[^\n]/g, " "),
   );
+  const matched = [...masked.matchAll(LINK_DESTINATION)].map(
+    ({ 0: match, 1: written = "", index }) => ({
+      index: index + match.length - written.length,
+      written,
+    }),
+  );
   const parsed = locatedLinkTargets(source).map(({ target, index }) => ({
     index,
     written: target,
   }));
   // The parser's reading of a destination wins over the pattern's, which
-  // stops at a space inside <>.
-  const unparsed = [...masked.matchAll(LINK_DESTINATION)]
-    .map(({ 0: match, 1: written = "", index }) => ({
-      index: index + match.length - written.length,
-      written,
-    }))
-    .filter(
-      ({ index, written }) =>
-        !parsed.some((destination) =>
-          destination.index === undefined
-            ? destination.written === written
-            : destination.index === index,
-        ),
-    );
+  // stops at a space inside <>. Where the parser can't place one, the
+  // pattern's match of it gives its line.
+  const placed = parsed.filter(({ index }) => index !== undefined);
+  const placedIndexes = new Set(placed.map(({ index }) => index));
+  const fromPattern = matched.filter(({ index }) => !placedIndexes.has(index));
+  const unplaced = parsed.filter(
+    ({ index, written }) =>
+      index === undefined &&
+      !fromPattern.some((match) => match.written === written),
+  );
 
-  return [...parsed, ...unparsed]
+  return [...placed, ...unplaced, ...fromPattern]
     .filter(
       ({ written }) =>
         !written.startsWith("${") && !/^[a-z][a-z0-9+.-]*:/i.test(written),

@@ -160,6 +160,15 @@ async function run(
   return { stdout, stderr, exitCode };
 }
 
+/** A path's real path inside a directory, relative to it. */
+function realPathIn(directory: string, path: string): string | undefined {
+  try {
+    return relative(directory, realpathSync(join(directory, path)));
+  } catch {
+    return undefined;
+  }
+}
+
 async function validateManifest(
   claude: string,
   cwd: string,
@@ -220,16 +229,7 @@ export async function validateWithClaude(
     const repoPath = (file: string): string => {
       const path = relative(readable, file);
 
-      try {
-        const inInstall = relative(
-          installed,
-          realpathSync(join(installed, path)),
-        );
-
-        return relative(clone, realpathSync(join(clone, inInstall)));
-      } catch {
-        return path;
-      }
+      return realPathIn(clone, realPathIn(installed, path) ?? path) ?? path;
     };
     const problems = await Promise.all(
       [MARKETPLACE, ...plugins.map((name) => manifestPath(name))].map(

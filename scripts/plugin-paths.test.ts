@@ -98,6 +98,15 @@ describe("findEscapingPaths", () => {
     ]);
   });
 
+  test("keeps the line of a destination the parser can't place, from the pattern's match", () => {
+    expect(
+      escapes(SKILL, [
+        "Read [the notes](",
+        "        ../../../../shared/x.md).",
+      ]),
+    ).toEqual(["2 reads ../../../../shared/x.md"]);
+  });
+
   test("reads a definition two links share once", () => {
     expect(
       escapes(SKILL, [

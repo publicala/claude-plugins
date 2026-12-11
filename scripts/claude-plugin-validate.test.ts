@@ -1,6 +1,13 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
@@ -407,6 +414,33 @@ describe("validateWithClaude", () => {
           ["plugins/demo/.claude-plugin/plugin.json", 7],
           ["plugins/demo/hooks/hooks.json", undefined],
         ]);
+      },
+    );
+  });
+
+  test("names the marketplace file a linked .claude-plugin directory holds", async () => {
+    await withFakeClaude(
+      {
+        marketplace: {
+          stdout: JSON.stringify({
+            manifest: fileReport({
+              file: `${DIRECTORY}/.claude-plugin/marketplace.json`,
+              warnings: [{ path: "description", message: "Too short." }],
+            }),
+            contents: [],
+          }),
+        },
+        demo: passing("plugin.json"),
+      },
+      async (root, claude) => {
+        await rename(join(root, ".claude-plugin"), join(root, "meta"));
+        await symlink("meta", join(root, ".claude-plugin"));
+
+        expect(
+          (await validateWithClaude(root, claude)).problems.map(
+            ({ file, line }) => [file, line],
+          ),
+        ).toEqual([["meta/marketplace.json", 3]]);
       },
     );
   });
