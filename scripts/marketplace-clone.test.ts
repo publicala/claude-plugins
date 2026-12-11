@@ -292,11 +292,29 @@ describe("stageInstall and stageReadable", () => {
       await symlink("../a", join(root, "plugins/demo/b/first"));
       await symlink("../a", join(root, "plugins/demo/b/second"));
 
-      expect(() => stageReadable(stageInstall(root, work), work, 6)).toThrow(
-        "Copying the plugins as Claude Code reads them passed 6 files and directories at a, because links to directories repeat the same directories. Link to each directory once.",
+      const fix =
+        "because links to directories repeat the same directories. Link to each directory once.";
+
+      expect(() =>
+        stageReadable(stageInstall(root, work), work, {
+          entries: 6,
+          bytes: 1024,
+        }),
+      ).toThrow(
+        `Copying the plugins as Claude Code reads them passed 6 files and directories at a, ${fix}`,
       );
-      expect(() => stageInstall(root, join(work, "again"), 4)).toThrow(
-        "Copying the plugins as install copies them passed 4 files and directories at plugins/demo/b/second, because links to directories repeat the same directories. Link to each directory once.",
+      expect(() =>
+        stageReadable(stageInstall(root, join(work, "bytes")), work, {
+          entries: 100,
+          bytes: 13,
+        }),
+      ).toThrow(
+        `Copying the plugins as Claude Code reads them passed 13 bytes at a/one.md, ${fix}`,
+      );
+      expect(() =>
+        stageInstall(root, join(work, "install"), { entries: 4, bytes: 1024 }),
+      ).toThrow(
+        `Copying the plugins as install copies them passed 4 files and directories at plugins/demo/b/second, ${fix}`,
       );
     } finally {
       await rm(root, { recursive: true, force: true });

@@ -29,14 +29,56 @@ interface LinkProblem {
   kind: "unfollowed" | "omitted";
 }
 
-// The most files and directories a staged copy may hold.
-const COPY_LIMIT = 100_000;
+/** The most a staged copy may write. */
+export interface CopyLimits {
+  entries: number;
+  bytes: number;
+}
 
-/** What a staged copy may still write, and what it copies. */
-interface CopyBudget {
-  left: number;
-  limit: number;
-  copying: string;
+const COPY_LIMITS: CopyLimits = { entries: 100_000, bytes: 1024 ** 3 };
+
+/** What a staged copy has written, against its limits. */
+class CopyBudget {
+  private entries = 0;
+  private bytes = 0;
+  private readonly limits: CopyLimits;
+  private readonly copying: string;
+
+  constructor(limits: CopyLimits, copying: string) {
+    this.limits = limits;
+    this.copying = copying;
+  }
+
+  /**
+   * Counts one more file or directory at the path. Each copy reads a
+   * directory in name order, so a limit stops it at the same path on
+   * every system.
+   */
+  count(root: string, path: string): void {
+    this.entries += 1;
+
+    if (this.entries > this.limits.entries) {
+      this.stop(root, path, `${this.limits.entries} files and directories`);
+    }
+  }
+
+  /** Copies a file once its bytes fit the limit. */
+  copyFile(root: string, source: string, destination: string): void {
+    this.bytes += statSync(source).size;
+
+    if (this.bytes > this.limits.bytes) {
+      this.stop(root, source, `${this.limits.bytes} bytes`);
+    }
+
+    copyFileSync(source, destination);
+  }
+
+  // Links that repeat a directory at each level multiply a copy.
+  private stop(root: string, path: string, limit: string): never {
+    throw new Error(
+      `Copying ${this.copying} passed ${limit} at ${relative(root, path) || "."}, because links to directories repeat the same directories. Link to each directory once.`,
+    );
+  }
 }
 
 export interface StagedInstall {
@@ -79,22 +121,6 @@ export function writeClone(root: string, destination: string): string[] {
 
 function isWithin(directory: string, path: string): boolean {
   return !leavesDirectory(relative(directory, path));
-}
-
-/**
- * Counts one more file or directory a copy writes, up to its limit. Each
- * copy reads a directory in name order, so the limit stops it at the same
- * path on every system.
- */
-function spend(budget: CopyBudget, root: string, path: string): void {
-  budget.left -= 1;
-
-  // Links that repeat a directory at each level multiply a copy.
-  if (budget.left < 0) {
-    throw new Error(
-      `Copying ${budget.copying} passed ${budget.limit} files and directories at ${relative(root, path) || "."}, because links to directories repeat the same directories. Link to each directory once.`,
-    );
-  }
 }
 
 /** A path's real path, when it resolves inside the directory. */
@@ -161,7 +187,7 @@ function copyAsInstalled(
     if (statSync(real).isDirectory()) {
       copyTree(real, real, copy, [...followed, real]);
     } else {
-      copyFileSync(real, copy);
+      budget.copyFile(clone, real, copy);
     }
   };
 
@@ -178,14 +204,14 @@ function copyAsInstalled(
       const to = join(copy, name);
       const stats = lstatSync(from);
 
-      spend(budget, clone, from);
+      budget.count(clone, from);
 
       if (stats.isSymbolicLink()) {
         copyLink(root, from, to, followed);
       } else if (stats.isDirectory()) {
         copyTree(root, from, to, followed);
       } else {
-        copyFileSync(from, to);
+        budget.copyFile(clone, from, to);
       }
     }
   };
@@ -217,7 +243,7 @@ function copyAsRead(
     return;
   }
 
-  spend(budget, root, real);
+  budget.count(root, real);
 
   const copyOfReal = inside.get(real);
 
@@ -228,7 +254,7 @@ function copyAsRead(
   }
 
   if (!statSync(real).isDirectory()) {
-    copyFileSync(real, destination);
+    budget.copyFile(root, real, destination);
 
     return;
   }
@@ -253,15 +279,11 @@ function copyAsRead(
 export function stageInstall(
   root: string,
   work: string,
-  limit = COPY_LIMIT,
+  limits = COPY_LIMITS,
 ): StagedInstall {
   const clone = join(work, "clone");
   const installed = join(work, "installed");
-  const budget = {
-    left: limit,
-    limit,
-    copying: "the plugins as install copies them",
-  };
+  const budget = new CopyBudget(limits, "the plugins as install copies them");
   const plugins = pluginNames(writeClone(root, clone));
   const problems = plugins.flatMap((name) =>
     copyAsInstalled(
@@ -282,14 +304,13 @@ export function stageInstall(
 export function stageReadable(
   { plugins, clone, installed }: StagedInstall,
   work: string,
-  limit = COPY_LIMIT,
+  limits = COPY_LIMITS,
 ): string {
   const readable = join(work, "readable");
-  const budget = {
-    left: limit,
-    limit,
-    copying: "the plugins as Claude Code reads them",
-  };
+  const budget = new CopyBudget(
+    limits,
+    "the plugins as Claude Code reads them",
+  );
 
   // Claude Code reads the marketplace in the clone, through any link.
   copyAsRead(

@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -313,6 +313,7 @@ async function fakeClaude(
       "  exit 0",
       "fi",
       'directory="${4%/.claude-plugin/*}"',
+      `printf '%s %s\\n' "$CLAUDE_CONFIG_DIR" "$PWD" >> '${join(directory, "calls")}'`,
       'case "$4" in',
       ...cases,
       "esac",
@@ -369,6 +370,21 @@ describe("validateWithClaude", () => {
           plugins: 1,
           problems: [],
         });
+
+        // Each run gets a profile of its own in the work directory.
+        const calls = readFileSync(join(dirname(claude), "calls"), "utf8")
+          .trim()
+          .split("\n")
+          .map((call) => call.split(" "));
+
+        expect(calls).toHaveLength(2);
+
+        for (const [profile, cwd] of calls) {
+          expect(cwd).toStartWith(
+            join(realpathSync(tmpdir()), "claude-plugin-validate-"),
+          );
+          expect(profile).toBe(join(cwd ?? "", "profile"));
+        }
       },
     );
   });

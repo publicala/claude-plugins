@@ -144,9 +144,11 @@ export function reportProblems(
 async function run(
   command: string[],
   cwd: string,
+  environment: Record<string, string> = {},
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const child = Bun.spawn(command, {
     cwd,
+    env: { ...process.env, ...environment },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -171,13 +173,16 @@ function realPathIn(directory: string, path: string): string | undefined {
 
 async function validateManifest(
   claude: string,
-  cwd: string,
+  work: string,
   manifest: string,
   repoPath: (file: string) => string,
 ): Promise<Annotation[]> {
+  // A profile of its own keeps the developer's settings out of the check,
+  // and the check's writes out of the developer's profile.
   const { stdout, stderr, exitCode } = await run(
     [claude, "plugin", "validate", "--json", manifest],
-    cwd,
+    work,
+    { CLAUDE_CONFIG_DIR: join(work, "profile") },
   );
   const command = `claude plugin validate --json ${repoPath(manifest)}`;
   const errorOutput = stderr.trim() || "(none)";
@@ -236,7 +241,7 @@ export async function validateWithClaude(
     const problems = await Promise.all(
       [MARKETPLACE, ...plugins.map((name) => manifestPath(name))].map(
         (manifest) =>
-          validateManifest(claude, root, join(readable, manifest), repoPath),
+          validateManifest(claude, work, join(readable, manifest), repoPath),
       ),
     );
 
