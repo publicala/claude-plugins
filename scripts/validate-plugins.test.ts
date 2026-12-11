@@ -6,7 +6,7 @@ import type { Annotation } from "./workflow-command";
 import {
   locatedCodeSpans,
   main,
-  validateBundleCaches,
+  validateReservedNames,
   validateFrontmatter,
   validateLinks,
   validateBareSkillPaths,
@@ -729,6 +729,8 @@ const authoredManifest = (name: string): string =>
     2,
   );
 
+const INSTALL_RECORD_FIX =
+  "a name Claude Code keeps for its own records at a plugin's root, so install leaves the file out. Move the file to another folder.";
 const BUNDLE_CACHE_FIX =
   "the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.";
 
@@ -745,8 +747,11 @@ describe("validatePlugins", () => {
     expect(await problemsIn({})).toEqual([]);
   });
 
-  test("names each file a plugin keeps as or in its bundle cache, under any case", async () => {
+  test("names each file a plugin keeps as or in a name Claude Code reserves at its root, under any case", async () => {
     const root = await tempRepo({
+      "plugins/demo/.in_use/state.json": "{}\n",
+      "plugins/demo/.Orphaned_At ": "\n",
+      "plugins/demo/sub/.in_use/kept.json": "{}\n",
       "plugins/demo/.mcpb-cache/hooks.json": "{}\n",
       "plugins/demo/.MCPB-Cache./x.json": "{}\n",
       "plugins/demo/hooks/.mcpb-cache/y.json": "{}\n",
@@ -762,10 +767,18 @@ describe("validatePlugins", () => {
       await mkdir(join(root, "plugins/other"));
       await symlink("../demo/hooks", join(root, "plugins/other/.mcpb-cache"));
 
-      expect(validateBundleCaches(repoFiles(root))).toEqual([
+      expect(validateReservedNames(repoFiles(root))).toEqual([
         {
           file: "plugins/demo/.MCPB-Cache./x.json",
           message: `is in .MCPB-Cache., ${BUNDLE_CACHE_FIX}`,
+        },
+        {
+          file: "plugins/demo/.Orphaned_At ",
+          message: `is .Orphaned_At , ${INSTALL_RECORD_FIX}`,
+        },
+        {
+          file: "plugins/demo/.in_use/state.json",
+          message: `is in .in_use, ${INSTALL_RECORD_FIX}`,
         },
         {
           file: "plugins/demo/.mcpb-cache/hooks.json",

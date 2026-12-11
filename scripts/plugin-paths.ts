@@ -252,7 +252,7 @@ function markdownReferences(source: string, directory: string): Reference[] {
       return {
         index: destination?.[0] ?? 0,
         written: read(destination) ?? "",
-        label: read(indices?.groups?.["label"]),
+        label: indices?.groups?.["label"],
       };
     }),
   );

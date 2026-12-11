@@ -17,7 +17,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
-import { isBundleCache, pluginNames } from "./plugin-manifests";
+import {
+  isBundleCache,
+  isInstallRecord,
+  pluginNames,
+} from "./plugin-manifests";
 import { repoPaths } from "./repo-files";
 import type { Annotation } from "./workflow-command";
 
@@ -179,7 +183,8 @@ function realPathWithin(directory: string, path: string): string | undefined {
  * replaced by a copy of its target, which is copied by the same rules,
  * unless the target holds the link or is a directory the copy is already
  * following: install leaves those out. The copy also leaves out a link
- * that leads nowhere.
+ * that leads nowhere, and the names Claude Code keeps for its own records
+ * at the plugin's root.
  */
 function copyAsInstalled(
   clone: string,
@@ -187,6 +192,7 @@ function copyAsInstalled(
   destination: string,
   budget: CopyBudget,
 ): LinkProblem[] {
+  const pluginRoot = join(clone, plugin);
   const problems: LinkProblem[] = [];
 
   const copyLink = (
@@ -243,6 +249,10 @@ function copyAsInstalled(
       const to = join(copy, name);
       const stats = lstatSync(from);
 
+      if (source === pluginRoot && isInstallRecord(name)) {
+        continue;
+      }
+
       budget.count(to);
 
       if (stats.isSymbolicLink()) {
@@ -254,8 +264,6 @@ function copyAsInstalled(
       }
     }
   };
-
-  const pluginRoot = join(clone, plugin);
 
   copyTree(pluginRoot, pluginRoot, destination, []);
 

@@ -21,21 +21,26 @@ export function linkTargets(text: string): string[] {
 
 /**
  * Whether the parser reads the destination written at the index: as a
- * link's, or as the definition of the label it is given. A copy in a code
- * example reads as text.
+ * link's, or as the definition whose label the source writes at the
+ * given range. A copy in a code example reads as text.
  */
 export function readsDestinationAt(
   text: string,
   index: number,
-  label?: string,
+  label?: [number, number],
 ): boolean {
   // A mark at the index starts the destination the parser reads there.
-  // A link to the label before the text reads its definition, and no
-  // block the text leaves open takes that link in.
-  const probe = label === undefined ? "" : `[${label}]\n\n`;
-  const marked = `${probe}${text.slice(0, index)}\uE002${text.slice(index)}`;
+  const marked = `${text.slice(0, index)}\uE002${text.slice(index)}`;
 
-  return linkTargets(marked).some((target) => target.startsWith("\uE002"));
+  // A label of its own reads this definition past an earlier one with the
+  // same label, and a link to it before the text reads it where no block
+  // the text leaves open takes the link in.
+  const probed =
+    label === undefined
+      ? marked
+      : `[\uE003]\n\n${marked.slice(0, label[0])}\uE003${marked.slice(label[1])}`;
+
+  return linkTargets(probed).some((target) => target.startsWith("\uE002"));
 }
 
 /**

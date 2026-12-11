@@ -167,6 +167,15 @@ describe("findEscapingPaths", () => {
     ).toEqual(["undefined reads ../../../../shared/x.md"]);
   });
 
+  test("reads a definition past an earlier one with the same label", () => {
+    expect(
+      escapes(SKILL, [
+        "[guide]: ./guide.md",
+        "[guide]: ../../../../shared/guide.md",
+      ]),
+    ).toEqual(["2 reads ../../../../shared/guide.md"]);
+  });
+
   test("reads a definition two links share once", () => {
     expect(
       escapes(SKILL, [

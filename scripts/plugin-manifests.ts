@@ -17,15 +17,32 @@ export function pluginNames(paths: string[]): string[] {
 
 // The folder at a plugin's root that Claude Code unpacks its MCP bundles
 // into.
-export const BUNDLE_CACHE = ".mcpb-cache";
+const BUNDLE_CACHE = ".mcpb-cache";
+
+// The names Claude Code keeps for its own records at a plugin's root in
+// its cache. Install leaves them out of the copy.
+const INSTALL_RECORDS = new Set([
+  ".claude-plugin-link",
+  ".in_use",
+  ".orphaned_at",
+]);
 
 /**
- * Whether a folder name at a plugin's root names its bundle cache. The
- * CLI reads it under any case and with trailing dots or spaces, as some
- * file systems do.
+ * A name as Claude Code compares a reserved one: under any case and
+ * without trailing dots or spaces, as some file systems read it.
  */
+function foldedName(name: string): string {
+  return name.toLowerCase().replace(/[. ]+$/, "");
+}
+
+/** Whether a name at a plugin's root names its bundle cache. */
 export function isBundleCache(name: string): boolean {
-  return name.toLowerCase().replace(/[. ]+$/, "") === BUNDLE_CACHE;
+  return foldedName(name) === BUNDLE_CACHE;
+}
+
+/** Whether a name at a plugin's root is one install leaves out. */
+export function isInstallRecord(name: string): boolean {
+  return INSTALL_RECORDS.has(foldedName(name));
 }
 
 export function manifestPath(name: string): string {

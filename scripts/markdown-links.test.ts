@@ -60,10 +60,23 @@ describe("readsDestinationAt", () => {
     expect(readsDestinationAt(text, at("notes.md", at("> Read")))).toBe(false);
   });
 
-  test("reads the definition the parser keeps for a label, used or not, and none in code", () => {
-    expect(readsDestinationAt(text, at("spare notes.md"), "spare")).toBe(true);
-    expect(readsDestinationAt(text, at("again.md"), "spare")).toBe(false);
-    expect(readsDestinationAt(text, at("example.md"), "example")).toBe(false);
+  test("reads each definition, used or not and past an earlier one with its label, and none in code", () => {
+    const label = (name: string, from = 0): [number, number] => {
+      const start = text.indexOf(`[${name}]:`, from) + 1;
+
+      return [start, start + name.length];
+    };
+    const second = at("[spare]: again.md");
+
+    expect(readsDestinationAt(text, at("spare notes.md"), label("spare"))).toBe(
+      true,
+    );
+    expect(
+      readsDestinationAt(text, at("again.md"), label("spare", second)),
+    ).toBe(true);
+    expect(readsDestinationAt(text, at("example.md"), label("example"))).toBe(
+      false,
+    );
   });
 });
 

@@ -17,6 +17,7 @@ import {
 } from "./workflow-command";
 import {
   isBundleCache,
+  isInstallRecord,
   pluginNames,
   validateMarketplace,
   validatePluginManifests,
@@ -473,20 +474,30 @@ function validateDescription(value: unknown, lines: string[]): Finding[] {
 }
 
 /**
- * Names each file a plugin commits as or in its bundle cache, which
- * Claude Code may overwrite when it unpacks the plugin's MCP bundles,
- * and write through when it is a link.
+ * Names each file a plugin commits as or in a name Claude Code reserves
+ * at the plugin's root: its bundle cache, which Claude Code may overwrite
+ * or write through, and its install records, which install leaves out.
  */
-export function validateBundleCaches(files: string[]): Annotation[] {
+export function validateReservedNames(files: string[]): Annotation[] {
   return files.flatMap((file) => {
-    const [, cache = "", inside] =
+    const [, name = "", inside] =
       /^plugins\/[^/]+\/([^/]+)(\/.)?/.exec(file) ?? [];
+    const place = `${inside === undefined ? "is" : "is in"} ${name}`;
 
-    return isBundleCache(cache)
+    if (isBundleCache(name)) {
+      return [
+        {
+          file,
+          message: `${place}, the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.`,
+        },
+      ];
+    }
+
+    return isInstallRecord(name)
       ? [
           {
             file,
-            message: `is ${inside === undefined ? "" : "in "}${cache}, the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.`,
+            message: `${place}, a name Claude Code keeps for its own records at a plugin's root, so install leaves the file out. Move the file to another folder.`,
           },
         ]
       : [];
@@ -528,7 +539,7 @@ export async function validatePlugins(root: string): Promise<{
       ...validatePluginManifests(root, plugins),
       ...validateMarketplace(root, plugins),
       ...validatePostinstall(root, files),
-      ...validateBundleCaches(files),
+      ...validateReservedNames(files),
       ...(await validatePluginPaths(root, files)),
       ...(await validateLinkTargets(root)),
     ],

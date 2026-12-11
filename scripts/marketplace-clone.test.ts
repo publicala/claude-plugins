@@ -52,6 +52,7 @@ async function sharingRepo(): Promise<string> {
       "plugins/demo/config.json": '{ "at": "root" }\n',
       "plugins/demo/sub/config.json": '{ "at": "sub" }\n',
       "plugins/demo/sub/deep/d.md": "# Deep\n",
+      "plugins/demo/.in_use/state.md": "# State\n",
     }),
   );
   const link = (target: string, path: string) =>
@@ -77,6 +78,8 @@ async function sharingRepo(): Promise<string> {
   await link("../../b", "chain/a/sub/to-b");
   await link("../a", "chain/b/to-a");
   await link("../../chain/a/sub", "plugins/demo/chain");
+  // Install leaves .in_use out, so a link into it leads nowhere there.
+  await link(".in_use/state.md", "plugins/demo/state.md");
   // Claude Code reads a link in the bundle cache as a link.
   await mkdir(join(root, "plugins/demo/.mcpb-cache"));
   await link("../README.md", "plugins/demo/.mcpb-cache/readme.md");
@@ -269,6 +272,7 @@ describe("stageInstall and stageReadable", () => {
           ...plugin,
           ".mcpb-cache/readme.md": "-> ../README.md",
           alias: "-> sub/deep",
+          "state.md": "-> .in_use/state.md",
           "guide.md": "-> README.md",
           "hooks/inner/back": "-> ..",
           loop: "-> .",
