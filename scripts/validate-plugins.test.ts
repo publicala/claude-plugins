@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { rm } from "node:fs/promises";
+import { rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { Annotation } from "./workflow-command";
@@ -1022,6 +1022,27 @@ describe("validatePlugins", () => {
           "reads ../../../scripts/temp-repo, which resolves to scripts/temp-repo, outside plugins/demo/. Install copies the plugin alone, so the path breaks for users. Move the file into the plugin, or commit a symlink inside the plugin that points at it.",
       },
     ]);
+  });
+
+  test("flags a plugin symlink whose target is missing", async () => {
+    const root = await tempRepo(COMPLIANT);
+
+    try {
+      await symlink(
+        "../../shared/gone.md",
+        join(root, "plugins/demo/notes.md"),
+      );
+
+      expect((await validatePlugins(root)).problems).toEqual([
+        {
+          file: "plugins/demo/notes.md",
+          message:
+            "links to ../../shared/gone.md, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.",
+        },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("flags a plugin.json that is not an object", async () => {

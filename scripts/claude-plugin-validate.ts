@@ -3,14 +3,7 @@
 // Runs `claude plugin validate` on the marketplace and on every plugin as
 // install copies it, and fails on each error and warning it reports except
 // one: plugin.json carries no version, as CLAUDE.md asks.
-import {
-  cpSync,
-  existsSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { cpSync, readFileSync, realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, relative } from "node:path";
@@ -21,7 +14,7 @@ import {
   manifestPath,
   pluginNames,
 } from "./plugin-manifests";
-import { repoFiles, repoPaths } from "./repo-files";
+import { repoFiles } from "./repo-files";
 import { type Annotation, errorAnnotation } from "./workflow-command";
 
 const ROOT = join(import.meta.dir, "..");
@@ -105,15 +98,19 @@ export function isAcceptedWarning({ path, message }: Issue): boolean {
  * above it when the key is missing.
  */
 function lineOfIssue(file: string, path: string): number | undefined {
-  if (
-    !file.endsWith(".json") ||
-    statSync(file, { throwIfNoEntry: false })?.isFile() !== true ||
-    !JSON_KEY_PATH.test(path)
-  ) {
+  if (!file.endsWith(".json") || !JSON_KEY_PATH.test(path)) {
     return undefined;
   }
 
-  const text = readFileSync(file, "utf8");
+  let text: string;
+
+  // The file can be gone, or be a directory the CLI reports.
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+
   const keys = path
     .split(".")
     .map((key) => (/^\d+$/.test(key) ? Number(key) : key));
@@ -234,26 +231,16 @@ function stagePlugin(
     manifest: join(copy, posix.relative(pluginRoot, manifestPath(name))),
     repoPath: (file) => {
       const inPlugin = join(pluginRoot, relative(copy, file));
-      const inRepository = join(root, inPlugin);
 
-      return existsSync(inRepository)
-        ? relative(root, realpathSync(inRepository))
-        : inPlugin;
+      // A file the plugin lacks, such as a component the CLI expected, keeps
+      // its path in the plugin.
+      try {
+        return relative(root, realpathSync(join(root, inPlugin)));
+      } catch {
+        return inPlugin;
+      }
     },
   };
-}
-
-/**
- * A finding for each symlink in a plugin whose target is missing. Install
- * copies the target in the link's place, so the plugin ships without it.
- */
-function missingLinkTargets(root: string): Annotation[] {
-  return repoPaths(root, "plugins")
-    .filter((path) => !existsSync(join(root, path)))
-    .map((file) => ({
-      file,
-      message: `links to ${readlinkSync(join(root, file))}, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.`,
-    }));
 }
 
 /**
@@ -290,9 +277,12 @@ export async function validateWithClaude(
 
     return {
       plugins: plugins.length,
-      problems: [...missingLinkTargets(realRoot), ...problems.flat()].toSorted(
-        (a, b) => a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0),
-      ),
+      problems: problems
+        .flat()
+        .toSorted(
+          (a, b) =>
+            a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0),
+        ),
     };
   } finally {
     await rm(stage, { recursive: true, force: true });

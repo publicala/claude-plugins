@@ -1,17 +1,23 @@
 // Install copies each plugin to a cache on its own, so a path that climbs
 // above the plugin's root reads nothing on a user's machine.
-import { lstatSync } from "node:fs";
-import { join, posix } from "node:path";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { join, posix, relative } from "node:path";
 
 import { type Node, parseTree } from "jsonc-parser";
 
 import { type Finding, lineAt, type Annotation } from "./workflow-command";
 import { locatedLinkTargets } from "./markdown-links";
+import { repoFiles, repoPaths } from "./repo-files";
 import { isShellScript } from "./shell-scripts";
 import { unquoteSkillVariables } from "./skill-variables";
 import { readTypeScript } from "./typescript-source";
 
 const SCANNED = /\.(?:ts|md|json|html|css)$/;
+
+/** Whether a path relative to a directory leads out of it. */
+export function leavesDirectory(relativePath: string): boolean {
+  return relativePath === ".." || relativePath.startsWith("../");
+}
 
 // A path behind a variable Claude Code expands, anywhere in a file.
 const VARIABLE_PATH = /\$\{(CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT)\}[\w.@~+/-]*/g;
@@ -80,7 +86,8 @@ const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
 const HTML_REFERENCE = /\b(?:src|href)\s*=\s*(["'])([^"'\n]+)\1/g;
 
 interface Reference {
-  index: number;
+  // Where the path starts, when the parser could place it.
+  index: number | undefined;
   written: string;
   // The directory the path resolves from, relative to the repository root.
   base: string | undefined;
@@ -135,7 +142,7 @@ export function findEscapingPaths(path: string, text: string): Finding[] {
 
   return references
     .filter(({ relativePath }) => relativePath.split("/").includes(".."))
-    .toSorted((a, b) => a.index - b.index)
+    .toSorted((a, b) => (a.index ?? -1) - (b.index ?? -1))
     .flatMap(({ index, written, base, relativePath }) => {
       // An absolute path or a URL's path names no file in the plugin.
       if (
@@ -148,13 +155,13 @@ export function findEscapingPaths(path: string, text: string): Finding[] {
 
       const resolved = posix.join(base, relativePath);
 
-      if (!posix.relative(pluginRoot, resolved).startsWith("..")) {
+      if (!leavesDirectory(posix.relative(pluginRoot, resolved))) {
         return [];
       }
 
       return [
         {
-          line: lineAt(source, index),
+          line: index === undefined ? undefined : lineAt(source, index),
           message: `reads ${written}, which resolves to ${resolved}, outside ${pluginRoot}/. Install copies the plugin alone, so the path breaks for users. Move the file into the plugin, or commit a symlink inside the plugin that points at it.`,
         },
       ];
@@ -220,33 +227,40 @@ function fileReferences(
 
 /**
  * The link destinations in a Markdown file, each at the index where it
- * starts: every one the parser reads, a definition that a list item or a
- * quote indents included, and a top-level definition no link uses, which
- * an agent still reads.
+ * starts when that is known: every one the parser reads, a definition
+ * that a list item or a quote indents included, and a top-level
+ * definition no link uses, which an agent still reads.
  */
 function markdownReferences(source: string, directory: string): Reference[] {
   const masked = source.replaceAll(MARKDOWN_CODE, (code) =>
     code.replaceAll(/[^\n]/g, " "),
   );
-  const destinations = new Map<number, string>([
-    ...[...masked.matchAll(LINK_DESTINATION)].map(
-      ({ 0: match, 1: written = "", index }): [number, string] => [
-        index + match.length - written.length,
-        written,
-      ],
-    ),
-    ...locatedLinkTargets(source).flatMap(
-      ({ target, index }): [number, string][] =>
-        index === undefined ? [] : [[index, target]],
-    ),
-  ]);
-
-  return [...destinations]
+  const parsed = locatedLinkTargets(source).map(({ target, index }) => ({
+    index,
+    written: target,
+  }));
+  // The parser's reading of a destination wins over the pattern's, which
+  // stops at a space inside <>.
+  const unparsed = [...masked.matchAll(LINK_DESTINATION)]
+    .map(({ 0: match, 1: written = "", index }) => ({
+      index: index + match.length - written.length,
+      written,
+    }))
     .filter(
-      ([, written]) =>
+      ({ index, written }) =>
+        !parsed.some((destination) =>
+          destination.index === undefined
+            ? destination.written === written
+            : destination.index === index,
+        ),
+    );
+
+  return [...parsed, ...unparsed]
+    .filter(
+      ({ written }) =>
         !written.startsWith("${") && !/^[a-z][a-z0-9+.-]*:/i.test(written),
     )
-    .map(([index, written]) => ({
+    .map(({ index, written }) => ({
       index,
       written,
       base: directory,
@@ -446,4 +460,49 @@ export async function validatePluginPaths(
   );
 
   return problems.flat();
+}
+
+/**
+ * Names each symlink in a plugin whose target a marketplace clone lacks:
+ * a missing file, or one outside the files the repository carries. Install
+ * copies the target in the link's place, so the plugin would ship without
+ * it.
+ */
+export function validateLinkTargets(root: string): Annotation[] {
+  const carried = repoFiles(root);
+  // A target's real path sits under the root's real path.
+  const realRoot = realpathSync(root);
+
+  return repoPaths(root, "plugins")
+    .filter((file) => lstatSync(join(root, file)).isSymbolicLink())
+    .flatMap((file) => {
+      const link = readlinkSync(join(root, file));
+      let target: string;
+
+      try {
+        target = relative(realRoot, realpathSync(join(root, file)));
+      } catch {
+        return [
+          {
+            file,
+            message: `links to ${link}, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.`,
+          },
+        ];
+      }
+
+      const isCarried =
+        !leavesDirectory(target) &&
+        carried.some(
+          (path) => path === target || path.startsWith(`${target}/`),
+        );
+
+      return isCarried
+        ? []
+        : [
+            {
+              file,
+              message: `links to ${link}, which resolves to ${target}, a file the repository does not commit, so a marketplace clone has none to copy in its place. Commit the target, or point the link at a committed file.`,
+            },
+          ];
+    });
 }

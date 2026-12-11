@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { rm, symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 
-import { findEscapingPaths, validatePluginPaths } from "./plugin-paths";
+import {
+  findEscapingPaths,
+  leavesDirectory,
+  validateLinkTargets,
+  validatePluginPaths,
+} from "./plugin-paths";
 import { tempRepo } from "./temp-repo";
 
 const SKILL = "plugins/demo/skills/audit/SKILL.md";
@@ -78,6 +85,29 @@ describe("findEscapingPaths", () => {
       "3 reads ../../shared/notes.md",
       "7 reads ../../shared/tasks.md",
     ]);
+  });
+
+  test("reads a destination the parser can't place, without a line", () => {
+    expect(
+      findEscapingPaths(
+        "plugins/demo/references/guide.md",
+        "> See [the README][readme].\n>\n> [readme]:\n> ../../blueprint/README.md\n",
+      ),
+    ).toEqual([
+      {
+        line: undefined,
+        message: `reads ../../blueprint/README.md, which resolves to plugins/blueprint/README.md, outside plugins/demo/. ${FIX}`,
+      },
+    ]);
+  });
+
+  test("reads only a whole .. segment as the parent directory", () => {
+    expect(
+      findEscapingPaths(
+        "plugins/demo/references/guide.md",
+        "Read [the notes](../..notes.md).",
+      ),
+    ).toEqual([]);
   });
 
   test("reads module specifiers and paths built on the file's directory in code, never a string of data", () => {
@@ -333,6 +363,59 @@ describe("validatePluginPaths", () => {
       ]);
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("leavesDirectory", () => {
+  test("is true only for a path that starts at the parent", () => {
+    expect(
+      ["..", "../x", "..x", "x/..", "."].map((path) => leavesDirectory(path)),
+    ).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe("validateLinkTargets", () => {
+  test("names each plugin symlink whose target the repository does not commit", async () => {
+    const root = await tempRepo({
+      ".gitignore": "ignored\n",
+      "shared/notes.md": "# Notes\n",
+      "shared/tokens/base.css": ":root {}\n",
+      "ignored/secret.md": "# Secret\n",
+      "plugins/demo/README.md": "# Demo\n",
+    });
+    const outside = realpathSync(await mkdtemp(join(tmpdir(), "outside-")));
+    const link = (target: string, path: string) =>
+      symlink(target, join(root, "plugins/demo", path));
+
+    try {
+      await writeFile(join(outside, "x.md"), "# X\n");
+      await mkdir(join(root, "plugins/demo/references"));
+      await link("../../../shared/notes.md", "references/notes.md");
+      await link("../../shared/tokens", "tokens");
+      await link("../../shared/gone.md", "gone.md");
+      await link("../../ignored/secret.md", "secret.md");
+      await link(join(outside, "x.md"), "outside.md");
+
+      expect(validateLinkTargets(root)).toEqual([
+        {
+          file: "plugins/demo/gone.md",
+          message:
+            "links to ../../shared/gone.md, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.",
+        },
+        {
+          file: "plugins/demo/outside.md",
+          message: `links to ${join(outside, "x.md")}, which resolves to ${relative(realpathSync(root), join(outside, "x.md"))}, a file the repository does not commit, so a marketplace clone has none to copy in its place. Commit the target, or point the link at a committed file.`,
+        },
+        {
+          file: "plugins/demo/secret.md",
+          message:
+            "links to ../../ignored/secret.md, which resolves to ignored/secret.md, a file the repository does not commit, so a marketplace clone has none to copy in its place. Commit the target, or point the link at a committed file.",
+        },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
     }
   });
 });

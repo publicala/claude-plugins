@@ -3,8 +3,9 @@
 // Fails when a relative Markdown link points at a missing file, when a
 // SKILL.md links to a bundled file, names one without its variable or
 // one that does not exist, or breaks a frontmatter rule, when a plugin's
-// manifests disagree with the tree, or when a plugin file reads a path
-// above the plugin's root.
+// manifests disagree with the tree, when a plugin file reads a path
+// above the plugin's root, or when a plugin symlink points at a file the
+// repository does not commit.
 import { existsSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 
@@ -21,7 +22,11 @@ import {
   validatePostinstall,
 } from "./plugin-manifests";
 import { locatedLinkTargets } from "./markdown-links";
-import { validatePluginPaths } from "./plugin-paths";
+import {
+  leavesDirectory,
+  validateLinkTargets,
+  validatePluginPaths,
+} from "./plugin-paths";
 import { repoFiles } from "./repo-files";
 import { unquoteSkillVariables } from "./skill-variables";
 
@@ -182,13 +187,13 @@ export function validateSkillLinks(path: string, text: string): Finding[] {
     const fromSkill = posix.relative(skillDirectory, resolved);
     const written = SKILL_VARIABLE.test(destination)
       ? destination
-      : fromSkill.startsWith("..")
+      : leavesDirectory(fromSkill)
         ? `\${CLAUDE_PLUGIN_ROOT}/${fromPlugin}`
         : `\${CLAUDE_SKILL_DIR}/${fromSkill}`;
 
     // A file above the plugin root has no path in an install until it
     // moves into the plugin.
-    const isAbovePlugin = fromPlugin.startsWith("..");
+    const isAbovePlugin = leavesDirectory(fromPlugin);
     const named = isAbovePlugin
       ? "its path from `${CLAUDE_PLUGIN_ROOT}`"
       : `\`${written}\``;
@@ -286,7 +291,7 @@ function bundledPath(
     .find(
       (candidate) =>
         candidate !== path &&
-        !posix.relative(pluginRoot, candidate).startsWith("..") &&
+        !leavesDirectory(posix.relative(pluginRoot, candidate)) &&
         existsSync(join(root, candidate)),
     );
 
@@ -296,7 +301,7 @@ function bundledPath(
 
   const fromSkill = posix.relative(skillDirectory, resolved);
 
-  return fromSkill.startsWith("..")
+  return leavesDirectory(fromSkill)
     ? `\${CLAUDE_PLUGIN_ROOT}/${posix.relative(pluginRoot, resolved)}`
     : `\${CLAUDE_SKILL_DIR}/${fromSkill}`;
 }
@@ -505,6 +510,7 @@ export async function validatePlugins(root: string): Promise<{
       ...validateMarketplace(root, plugins),
       ...validatePostinstall(root, files),
       ...(await validatePluginPaths(root, files)),
+      ...validateLinkTargets(root),
     ],
   };
 }

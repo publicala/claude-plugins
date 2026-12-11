@@ -411,30 +411,6 @@ describe("validateWithClaude", () => {
     );
   });
 
-  test("names a symlink in a plugin whose target is missing", async () => {
-    await withFakeClaude(
-      {
-        marketplace: passing("marketplace.json"),
-        demo: passing("plugin.json"),
-      },
-      async (root, claude) => {
-        await mkdir(join(root, "plugins/demo/hooks"));
-        await symlink(
-          "../../../shared/hooks.json",
-          join(root, "plugins/demo/hooks/hooks.json"),
-        );
-
-        expect((await validateWithClaude(root, claude)).problems).toEqual([
-          {
-            file: "plugins/demo/hooks/hooks.json",
-            message:
-              "links to ../../../shared/hooks.json, which does not exist, so install has no file to copy in its place. Restore the target or remove the link.",
-          },
-        ]);
-      },
-    );
-  });
-
   test("names the command and its error output when claude prints no report it can read", async () => {
     await withFakeClaude(
       {
