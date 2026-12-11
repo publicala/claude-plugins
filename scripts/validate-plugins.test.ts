@@ -14,7 +14,6 @@ import {
   validateSkillLinks,
   validateSkillPaths,
 } from "./validate-plugins";
-import { repoFiles } from "./repo-files";
 import { tempRepo } from "./temp-repo";
 
 const SKILL = "/repo/plugins/demo/skills/audit/SKILL.md";
@@ -766,8 +765,9 @@ describe("validatePlugins", () => {
       );
       await mkdir(join(root, "plugins/other"));
       await symlink("../demo/hooks", join(root, "plugins/other/.mcpb-cache"));
+      await symlink("missing", join(root, "plugins/demo/.claude-plugin-link"));
 
-      expect(validateReservedNames(repoFiles(root))).toEqual([
+      expect(validateReservedNames(root)).toEqual([
         {
           file: "plugins/demo/.MCPB-Cache./x.json",
           message: `is in .MCPB-Cache., ${BUNDLE_CACHE_FIX}`,
@@ -775,6 +775,10 @@ describe("validatePlugins", () => {
         {
           file: "plugins/demo/.Orphaned_At ",
           message: `is .Orphaned_At , ${INSTALL_RECORD_FIX}`,
+        },
+        {
+          file: "plugins/demo/.claude-plugin-link",
+          message: `is .claude-plugin-link, ${INSTALL_RECORD_FIX}`,
         },
         {
           file: "plugins/demo/.in_use/state.json",

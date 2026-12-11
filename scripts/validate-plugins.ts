@@ -26,7 +26,7 @@ import {
 import { locatedLinkTargets } from "./markdown-links";
 import { validateLinkTargets } from "./marketplace-clone";
 import { leavesDirectory, validatePluginPaths } from "./plugin-paths";
-import { repoFiles } from "./repo-files";
+import { repoFiles, repoPaths } from "./repo-files";
 import { unquoteSkillVariables } from "./skill-variables";
 
 const ROOT = join(import.meta.dir, "..");
@@ -476,10 +476,11 @@ function validateDescription(value: unknown, lines: string[]): Finding[] {
 /**
  * Names each file a plugin commits as or in a name Claude Code reserves
  * at the plugin's root: its bundle cache, which Claude Code may overwrite
- * or write through, and its install records, which install leaves out.
+ * or write through, and its install records, which install leaves out. A
+ * link counts whether its target exists or not.
  */
-export function validateReservedNames(files: string[]): Annotation[] {
-  return files.flatMap((file) => {
+export function validateReservedNames(root: string): Annotation[] {
+  return repoPaths(root, "plugins").flatMap((file) => {
     const [, name = "", inside] =
       /^plugins\/[^/]+\/([^/]+)(\/.)?/.exec(file) ?? [];
     const place = `${inside === undefined ? "is" : "is in"} ${name}`;
@@ -539,7 +540,7 @@ export async function validatePlugins(root: string): Promise<{
       ...validatePluginManifests(root, plugins),
       ...validateMarketplace(root, plugins),
       ...validatePostinstall(root, files),
-      ...validateReservedNames(files),
+      ...validateReservedNames(root),
       ...(await validatePluginPaths(root, files)),
       ...(await validateLinkTargets(root)),
     ],

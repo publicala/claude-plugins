@@ -231,6 +231,14 @@ function fileReferences(
 }
 
 /**
+ * Whether a link destination names a file in the plugin: a URL or a
+ * variable Claude Code substitutes names none.
+ */
+function isLocalPath(written: string): boolean {
+  return !written.startsWith("${") && !/^[a-z][a-z0-9+.-]*:/i.test(written);
+}
+
+/**
  * The link destinations in a Markdown file, each at the index where it
  * starts when that is known: every one the parser reads, a definition
  * that a list item or a quote indents included, and a top-level
@@ -272,10 +280,12 @@ function markdownReferences(source: string, directory: string): Reference[] {
       .filter(({ index }) => index === undefined)
       .map(({ written }) => written),
   );
+  // Each confirmation parses the file again, so it runs last.
   const fromPattern = matched.filter(
     ({ index, written, label }) =>
       !placedIndexes.has(index) &&
       (label !== undefined || unplacedTargets.has(written)) &&
+      isLocalPath(written) &&
       readsDestinationAt(source, index, label),
   );
   const unplaced = parsed.filter(
@@ -285,10 +295,7 @@ function markdownReferences(source: string, directory: string): Reference[] {
   );
 
   return [...placed, ...unplaced, ...fromPattern]
-    .filter(
-      ({ written }) =>
-        !written.startsWith("${") && !/^[a-z][a-z0-9+.-]*:/i.test(written),
-    )
+    .filter(({ written }) => isLocalPath(written))
     .map(({ index, written }) => ({
       index,
       written,

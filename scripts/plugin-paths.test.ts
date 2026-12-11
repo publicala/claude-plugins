@@ -167,6 +167,17 @@ describe("findEscapingPaths", () => {
     ).toEqual(["undefined reads ../../../../shared/x.md"]);
   });
 
+  test("reads many unused URL definitions without parsing the file for each", () => {
+    const definitions = Array.from(
+      { length: 5000 },
+      (_, index) => `[link-${index}]: https://example.com/notes/${index}.md`,
+    );
+    const started = performance.now();
+
+    expect(escapes(SKILL, definitions)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("reads a definition past an earlier one with the same label", () => {
     expect(
       escapes(SKILL, [
