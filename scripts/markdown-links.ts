@@ -29,11 +29,13 @@ export function definedTargets(text: string, labels: string[]): Set<string> {
     return new Set();
   }
 
-  // A link to each label after the text resolves as its definition does.
+  // A link to each label resolves as its definition does. Before the
+  // text, no block the text leaves open takes the links in.
   const used = linkTargets(text).length;
   const links = labels.map((label) => `[${label}]`).join("\n\n");
+  const targets = linkTargets(`${links}\n\n${text}`);
 
-  return new Set(linkTargets(`${text}\n\n${links}`).slice(used));
+  return new Set(targets.slice(0, targets.length - used));
 }
 
 /**

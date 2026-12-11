@@ -41,7 +41,7 @@ describe("definedTargets", () => {
   test("reads each label's definition, used or not, and none in code", () => {
     expect(
       definedTargets(
-        "See [the used one][used].\n\n[used]: used.md\n[spare]: <spare notes.md>\n\n- ```md\n  [example]: example.md\n  ```\n",
+        "See [the used one][used].\n\n[used]: used.md\n[spare]: <spare notes.md>\n\n- ```md\n  [example]: example.md\n  ```\n\n```md\nLeft open.\n",
         ["used", "spare", "example", "missing"],
       ),
     ).toEqual(new Set(["used.md", "spare notes.md"]));

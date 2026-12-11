@@ -36,10 +36,15 @@ const SCRIPT_DIRECTORY_PATH = new RegExp(
 // line where it was.
 const SHELL_COMMENT = /^[ \t]*#.*$/gm;
 
-// A Markdown link or image destination, inline or in a top-level
-// definition: in <>, which may hold spaces, or bare.
+// A Markdown link or image destination: in <>, which may hold spaces, or
+// bare, up to a space or the closing parenthesis.
 const LINK_DESTINATION =
-  /(?:\]\(\s*|^ {0,3}\[(?<label>[^\]]+)\]:\s*)(?:<(?<inBrackets>[^<>\n]+)>|<?(?<bare>[^\s)>]+))/dgm;
+  /\]\(\s*(?:<(?<inBrackets>[^<>\n]+)>|<?(?<bare>[^\s)>]+))/dg;
+
+// A top-level link definition: its label, and its destination in <> or
+// bare, up to a space.
+const LINK_DEFINITION =
+  /^ {0,3}\[(?<label>[^\]]+)\]:\s*(?:<(?<inBrackets>[^<>\n]+)>|(?<bare>\S+))/dgm;
 
 // The plugin.json keys that hold component paths, per
 // https://code.claude.com/docs/en/plugins-reference#fields. Each takes a
@@ -235,14 +240,14 @@ function markdownReferences(source: string, directory: string): Reference[] {
   const masked = source.replaceAll(MARKDOWN_CODE, (code) =>
     code.replaceAll(/[^\n]/g, " "),
   );
-  const matched = [...masked.matchAll(LINK_DESTINATION)].map(
-    ({ groups = {}, indices }) => ({
+  const matched = [LINK_DESTINATION, LINK_DEFINITION].flatMap((pattern) =>
+    [...masked.matchAll(pattern)].map(({ groups = {}, indices }) => ({
       index:
         (indices?.groups?.["inBrackets"] ?? indices?.groups?.["bare"])?.[0] ??
         0,
       written: groups["inBrackets"] ?? groups["bare"] ?? "",
       label: groups["label"],
-    }),
+    })),
   );
   const parsed = locatedLinkTargets(source).map(({ target, index }) => ({
     index,

@@ -137,6 +137,17 @@ describe("findEscapingPaths", () => {
     ).toEqual([]);
   });
 
+  test("reads the whole destination of a definition no link uses, before a code block left open", () => {
+    expect(
+      escapes(SKILL, [
+        "[notes]: ../../../../shared/notes(draft).md",
+        "",
+        "```md",
+        "Still open.",
+      ]),
+    ).toEqual(["1 reads ../../../../shared/notes(draft).md"]);
+  });
+
   test("reads a definition two links share once", () => {
     expect(
       escapes(SKILL, [
