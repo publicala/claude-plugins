@@ -37,46 +37,59 @@ export interface CopyLimits {
 
 const COPY_LIMITS: CopyLimits = { entries: 100_000, bytes: 1024 ** 3 };
 
+// The directory at a plugin's root that its MCP bundles unpack into.
+const BUNDLE_CACHE = ".mcpb-cache";
+
+const REPEATED_DIRECTORIES =
+  "Links that lead to the same directories repeat them in the copy: link to each directory once.";
+
+/** What a copy holds, where it goes, and the fix when it holds too much. */
+interface CopyTarget {
+  copying: string;
+  into: string;
+  fix: string;
+}
+
 /** What a staged copy has written, against its limits. */
 class CopyBudget {
   private entries = 0;
   private bytes = 0;
   private readonly limits: CopyLimits;
-  private readonly copying: string;
+  private readonly target: CopyTarget;
 
-  constructor(limits: CopyLimits, copying: string) {
+  constructor(limits: CopyLimits, target: CopyTarget) {
     this.limits = limits;
-    this.copying = copying;
+    this.target = target;
   }
 
   /**
-   * Counts one more file or directory at the path. Each copy reads a
-   * directory in name order, so a limit stops it at the same path on
-   * every system.
+   * Counts one more path the copy writes. Each copy reads a directory in
+   * name order, so a limit stops it at the same path on every system.
    */
-  count(root: string, path: string): void {
+  count(destination: string): void {
     this.entries += 1;
 
     if (this.entries > this.limits.entries) {
-      this.stop(root, path, `${this.limits.entries} files and directories`);
+      this.stop(destination, `${this.limits.entries} paths`);
     }
   }
 
   /** Copies a file once its bytes fit the limit. */
-  copyFile(root: string, source: string, destination: string): void {
+  copyFile(source: string, destination: string): void {
     this.bytes += statSync(source).size;
 
     if (this.bytes > this.limits.bytes) {
-      this.stop(root, source, `${this.limits.bytes} bytes`);
+      this.stop(destination, `${this.limits.bytes} bytes`);
     }
 
     copyFileSync(source, destination);
   }
 
-  // Links that repeat a directory at each level multiply a copy.
-  private stop(root: string, path: string, limit: string): never {
+  private stop(destination: string, limit: string): never {
+    const { copying, into, fix } = this.target;
+
     throw new Error(
-      `Copying ${this.copying} passed ${limit} at ${relative(root, path) || "."}, because links to directories repeat the same directories. Link to each directory once.`,
+      `Copying ${copying} passed ${limit} at ${relative(into, destination)}. ${fix}`,
     );
   }
 }
@@ -93,8 +106,17 @@ export interface StagedInstall {
  * Writes each path a commit could carry into the destination, a symlink
  * as the same link, and returns the paths.
  */
-export function writeClone(root: string, destination: string): string[] {
+export function writeClone(
+  root: string,
+  destination: string,
+  limits = COPY_LIMITS,
+): string[] {
   const paths = repoPaths(root);
+  const budget = new CopyBudget(limits, {
+    copying: "the files a commit would carry",
+    into: destination,
+    fix: "Add the files git need not carry, such as build output, to .gitignore.",
+  });
 
   for (const path of paths) {
     const source = join(root, path);
@@ -107,12 +129,13 @@ export function writeClone(root: string, destination: string): string[] {
       continue;
     }
 
+    budget.count(copy);
     mkdirSync(dirname(copy), { recursive: true });
 
     if (stats.isSymbolicLink()) {
       symlinkSync(readlinkSync(source), copy);
     } else {
-      copyFileSync(source, copy);
+      budget.copyFile(source, copy);
     }
   }
 
@@ -187,7 +210,7 @@ function copyAsInstalled(
     if (statSync(real).isDirectory()) {
       copyTree(real, real, copy, [...followed, real]);
     } else {
-      budget.copyFile(clone, real, copy);
+      budget.copyFile(real, copy);
     }
   };
 
@@ -204,14 +227,14 @@ function copyAsInstalled(
       const to = join(copy, name);
       const stats = lstatSync(from);
 
-      budget.count(clone, from);
+      budget.count(to);
 
       if (stats.isSymbolicLink()) {
         copyLink(root, from, to, followed);
       } else if (stats.isDirectory()) {
         copyTree(root, from, to, followed);
       } else {
-        budget.copyFile(clone, from, to);
+        budget.copyFile(from, to);
       }
     }
   };
@@ -227,7 +250,8 @@ function copyAsInstalled(
  * Copies an installed plugin as Claude Code reads it: it follows a link
  * that points inside the plugin, so the copy holds the target there. A
  * link back to a directory the copy is inside stays a link, so a path
- * through it still reads a file. Every other link stays out of the copy:
+ * through it still reads a file. A link in the bundle cache stays a link
+ * as well, for the CLI to report. Every other link stays out of the copy:
  * validateLinkTargets names it.
  */
 function copyAsRead(
@@ -237,13 +261,24 @@ function copyAsRead(
   budget: CopyBudget,
   inside = new Map<string, string>(),
 ): void {
+  // Through a link in the cache, Claude Code could write outside the plugin.
+  if (
+    isWithin(join(root, BUNDLE_CACHE), source) &&
+    lstatSync(source).isSymbolicLink()
+  ) {
+    budget.count(destination);
+    symlinkSync(readlinkSync(source), destination);
+
+    return;
+  }
+
   const real = realPathWithin(root, source);
 
   if (real === undefined) {
     return;
   }
 
-  budget.count(root, real);
+  budget.count(destination);
 
   const copyOfReal = inside.get(real);
 
@@ -254,7 +289,7 @@ function copyAsRead(
   }
 
   if (!statSync(real).isDirectory()) {
-    budget.copyFile(root, real, destination);
+    budget.copyFile(real, destination);
 
     return;
   }
@@ -283,8 +318,12 @@ export function stageInstall(
 ): StagedInstall {
   const clone = join(work, "clone");
   const installed = join(work, "installed");
-  const budget = new CopyBudget(limits, "the plugins as install copies them");
-  const plugins = pluginNames(writeClone(root, clone));
+  const budget = new CopyBudget(limits, {
+    copying: "the plugins as install copies them",
+    into: installed,
+    fix: REPEATED_DIRECTORIES,
+  });
+  const plugins = pluginNames(writeClone(root, clone, limits));
   const problems = plugins.flatMap((name) =>
     copyAsInstalled(
       clone,
@@ -307,10 +346,11 @@ export function stageReadable(
   limits = COPY_LIMITS,
 ): string {
   const readable = join(work, "readable");
-  const budget = new CopyBudget(
-    limits,
-    "the plugins as Claude Code reads them",
-  );
+  const budget = new CopyBudget(limits, {
+    copying: "the plugins as Claude Code reads them",
+    into: readable,
+    fix: REPEATED_DIRECTORIES,
+  });
 
   // Claude Code reads the marketplace in the clone, through any link.
   copyAsRead(

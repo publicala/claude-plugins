@@ -75,6 +75,9 @@ async function sharingRepo(): Promise<string> {
   await link("../../b", "chain/a/sub/to-b");
   await link("../a", "chain/b/to-a");
   await link("../../chain/a/sub", "plugins/demo/chain");
+  // Claude Code reads a link in the bundle cache as a link.
+  await mkdir(join(root, "plugins/demo/.mcpb-cache"));
+  await link("../README.md", "plugins/demo/.mcpb-cache/readme.md");
 
   return root;
 }
@@ -239,6 +242,7 @@ describe("stageInstall and stageReadable", () => {
         expect(plugins).toEqual(["demo"]);
         expect(tree(join(installed, "plugins/demo"))).toEqual({
           ...plugin,
+          ".mcpb-cache/readme.md": "-> ../README.md",
           alias: "-> sub/deep",
           "guide.md": "-> README.md",
           "hooks/inner/back": "-> ..",
@@ -253,6 +257,7 @@ describe("stageInstall and stageReadable", () => {
           ...Object.fromEntries(
             Object.entries({
               ...plugin,
+              ".mcpb-cache/readme.md": "-> ../README.md",
               "alias/d.md": "# Deep\n",
               "guide.md": "# Demo\n",
               "hooks/inner/back": "-> ..",
@@ -293,7 +298,7 @@ describe("stageInstall and stageReadable", () => {
       await symlink("../a", join(root, "plugins/demo/b/second"));
 
       const fix =
-        "because links to directories repeat the same directories. Link to each directory once.";
+        "Links that lead to the same directories repeat them in the copy: link to each directory once.";
 
       expect(() =>
         stageReadable(stageInstall(root, work), work, {
@@ -301,7 +306,7 @@ describe("stageInstall and stageReadable", () => {
           bytes: 1024,
         }),
       ).toThrow(
-        `Copying the plugins as Claude Code reads them passed 6 files and directories at a, ${fix}`,
+        `Copying the plugins as Claude Code reads them passed 6 paths at plugins/demo/b/second. ${fix}`,
       );
       expect(() =>
         stageReadable(stageInstall(root, join(work, "bytes")), work, {
@@ -309,12 +314,12 @@ describe("stageInstall and stageReadable", () => {
           bytes: 13,
         }),
       ).toThrow(
-        `Copying the plugins as Claude Code reads them passed 13 bytes at a/one.md, ${fix}`,
+        `Copying the plugins as Claude Code reads them passed 13 bytes at plugins/demo/b/second/one.md. ${fix}`,
       );
       expect(() =>
         stageInstall(root, join(work, "install"), { entries: 4, bytes: 1024 }),
       ).toThrow(
-        `Copying the plugins as install copies them passed 4 files and directories at plugins/demo/b/second, ${fix}`,
+        `Copying the plugins as install copies them passed 4 paths at plugins/demo/b/second. ${fix}`,
       );
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -342,6 +347,33 @@ describe("writeClone", () => {
         "notes.md/index.md",
       ]);
       expect(tree(clone)).toEqual({ "notes.md/index.md": "# Index\n" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(clone, { recursive: true, force: true });
+    }
+  });
+
+  test("stops at the path that passes a limit", async () => {
+    const root = await tempRepo({
+      "a.md": "# A\n",
+      "b.md": "# B\n",
+      "c.md": "# C\n",
+    });
+    const clone = realpathSync(await mkdtemp(join(tmpdir(), "clone-")));
+    const fix =
+      "Add the files git need not carry, such as build output, to .gitignore.";
+
+    try {
+      expect(() =>
+        writeClone(root, join(clone, "paths"), { entries: 2, bytes: 1024 }),
+      ).toThrow(
+        `Copying the files a commit would carry passed 2 paths at c.md. ${fix}`,
+      );
+      expect(() =>
+        writeClone(root, join(clone, "bytes"), { entries: 10, bytes: 7 }),
+      ).toThrow(
+        `Copying the files a commit would carry passed 7 bytes at b.md. ${fix}`,
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(clone, { recursive: true, force: true });

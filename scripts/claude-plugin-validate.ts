@@ -25,7 +25,11 @@ interface FileReport {
   warnings: Issue[];
 }
 
-/** The part of a `claude plugin validate --json` report this check reads. */
+/**
+ * The part of a `claude plugin validate --json` report this check reads.
+ * The report's directory section holds the plugin directory's listing
+ * checks (README, license, icon), which an install doesn't depend on.
+ */
 export interface ValidationReport {
   manifest: FileReport | null;
   contents: FileReport[];
@@ -238,12 +242,20 @@ export async function validateWithClaude(
 
       return realPathIn(clone, realPathIn(installed, path) ?? path) ?? path;
     };
-    const problems = await Promise.all(
+    // Every run ends before the finally block removes the files it reads.
+    const reports = await Promise.allSettled(
       [MARKETPLACE, ...plugins.map((name) => manifestPath(name))].map(
         (manifest) =>
           validateManifest(claude, work, join(readable, manifest), repoPath),
       ),
     );
+    const problems = reports.map((report) => {
+      if (report.status === "rejected") {
+        throw report.reason;
+      }
+
+      return report.value;
+    });
 
     return {
       plugins: plugins.length,

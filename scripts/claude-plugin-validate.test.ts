@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -275,6 +275,8 @@ interface FakeRun {
   stdout: string;
   exitCode?: number;
   stderr?: string;
+  // Seconds the run takes, after which it writes <index>.done.
+  seconds?: number;
 }
 
 // The stand-in reads the directory that holds the manifest it validates
@@ -299,7 +301,7 @@ async function fakeClaude(
 
       await writeFile(stdout, run.stdout);
 
-      return `  ${pattern})\n    sed "s|${DIRECTORY}|$directory|g" '${stdout}'\n    printf '%s' '${run.stderr ?? ""}' >&2\n    exit ${run.exitCode ?? 0}\n    ;;`;
+      return `  ${pattern})\n    sleep ${run.seconds ?? 0}\n    sed "s|${DIRECTORY}|$directory|g" '${stdout}'\n    printf '%s' '${run.stderr ?? ""}' >&2\n    touch '${join(directory, `${index}.done`)}'\n    exit ${run.exitCode ?? 0}\n    ;;`;
     }),
   );
   const claude = join(directory, "claude");
@@ -477,6 +479,23 @@ describe("validateWithClaude", () => {
             "claude plugin validate --json .claude-plugin/marketplace.json exited 1 without a report this check can read. Its error output: unknown option --json",
           ),
         );
+      },
+    );
+  });
+
+  test("waits for every run to end before it reports the error of one", async () => {
+    await withFakeClaude(
+      {
+        marketplace: { stdout: "", exitCode: 1 },
+        demo: { ...passing("plugin.json"), seconds: 1 },
+      },
+      async (root, claude) => {
+        expect(await rejectionOf(validateWithClaude(root, claude))).toEqual(
+          new Error(
+            "claude plugin validate --json .claude-plugin/marketplace.json exited 1 without a report this check can read. Its error output: (none)",
+          ),
+        );
+        expect(existsSync(join(dirname(claude), "1.done"))).toBe(true);
       },
     );
   });
@@ -708,6 +727,42 @@ describe.skipIf(realClaude === null && !requiresRealClaude)(
             ({ file, line }) => [file, line],
           ),
         ).toEqual([["shared/broken-hooks.json", 2]]);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    test("fails on a link in a plugin's bundle cache, which install keeps", async () => {
+      const root = await tempRepo({
+        ".claude-plugin/marketplace.json": MARKETPLACE_JSON,
+        "plugins/demo/.claude-plugin/plugin.json": JSON.stringify({
+          name: "demo",
+          description: "Prunes.",
+          author: { name: "Acme Books" },
+        }),
+        "plugins/demo/README.md": "# Demo\n",
+      });
+
+      try {
+        await mkdir(join(root, "plugins/demo/.mcpb-cache"));
+        await symlink(
+          "../README.md",
+          join(root, "plugins/demo/.mcpb-cache/readme.md"),
+        );
+
+        const { problems } = await validateWithClaude(root, realClaudePath());
+
+        // The marketplace run reports it on the plugin's source too.
+        expect(problems.map(({ file }) => file)).toEqual([
+          ".claude-plugin/marketplace.json",
+          "plugins/demo/.mcpb-cache",
+        ]);
+
+        for (const { message } of problems) {
+          expect(message).toMatch(
+            /^claude plugin validate reports an error at [^:]+: (plugins\/demo\/)?\.mcpb-cache\/readme\.md is a link\./,
+          );
+        }
       } finally {
         await rm(root, { recursive: true, force: true });
       }
