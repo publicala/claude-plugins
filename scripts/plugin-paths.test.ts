@@ -148,6 +148,12 @@ describe("findEscapingPaths", () => {
     ).toEqual(["1 reads ../../../../shared/notes(draft).md"]);
   });
 
+  test("reads a definition no link uses whose label holds a code span", () => {
+    expect(
+      escapes(SKILL, ["[The `prune` guide]: ../../../../shared/guide.md"]),
+    ).toEqual(["1 reads ../../../../shared/guide.md"]);
+  });
+
   test("reads a definition two links share once", () => {
     expect(
       escapes(SKILL, [

@@ -240,14 +240,21 @@ function markdownReferences(source: string, directory: string): Reference[] {
   const masked = source.replaceAll(MARKDOWN_CODE, (code) =>
     code.replaceAll(/[^\n]/g, " "),
   );
+  // The mask keeps each index, so the source's own text, code spans and
+  // all, is read where the mask matched.
+  const read = (range: [number, number] | undefined) =>
+    range === undefined ? undefined : source.slice(...range);
   const matched = [LINK_DESTINATION, LINK_DEFINITION].flatMap((pattern) =>
-    [...masked.matchAll(pattern)].map(({ groups = {}, indices }) => ({
-      index:
-        (indices?.groups?.["inBrackets"] ?? indices?.groups?.["bare"])?.[0] ??
-        0,
-      written: groups["inBrackets"] ?? groups["bare"] ?? "",
-      label: groups["label"],
-    })),
+    [...masked.matchAll(pattern)].map(({ indices }) => {
+      const destination =
+        indices?.groups?.["inBrackets"] ?? indices?.groups?.["bare"];
+
+      return {
+        index: destination?.[0] ?? 0,
+        written: read(destination) ?? "",
+        label: read(indices?.groups?.["label"]),
+      };
+    }),
   );
   const parsed = locatedLinkTargets(source).map(({ target, index }) => ({
     index,
