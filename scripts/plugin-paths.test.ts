@@ -116,6 +116,17 @@ describe("findEscapingPaths", () => {
     ).toEqual(["2 reads ../../../../shared/my notes.md"]);
   });
 
+  test("reads no link example in a code block a quote holds", () => {
+    expect(
+      escapes(SKILL, [
+        "> ```md",
+        "> Read [the notes](<../../../../shared/my notes.md>).",
+        "> Read [the tasks](../../../../shared/tasks.md).",
+        "> ```",
+      ]),
+    ).toEqual([]);
+  });
+
   test("reads a definition two links share once", () => {
     expect(
       escapes(SKILL, [

@@ -473,19 +473,20 @@ function validateDescription(value: unknown, lines: string[]): Finding[] {
 }
 
 /**
- * Names each file a plugin commits in its bundle cache, which Claude Code
- * may overwrite when it unpacks the plugin's MCP bundles, and write
- * through when it is a link.
+ * Names each file a plugin commits as or in its bundle cache, which
+ * Claude Code may overwrite when it unpacks the plugin's MCP bundles,
+ * and write through when it is a link.
  */
 export function validateBundleCaches(files: string[]): Annotation[] {
   return files.flatMap((file) => {
-    const cache = /^plugins\/[^/]+\/([^/]+)\/./.exec(file)?.[1];
+    const [, cache = "", inside] =
+      /^plugins\/[^/]+\/([^/]+)(\/.)?/.exec(file) ?? [];
 
-    return cache !== undefined && isBundleCache(cache)
+    return isBundleCache(cache)
       ? [
           {
             file,
-            message: `is in ${cache}, the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.`,
+            message: `is ${inside === undefined ? "" : "in "}${cache}, the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.`,
           },
         ]
       : [];

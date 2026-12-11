@@ -236,20 +236,32 @@ function markdownReferences(source: string, directory: string): Reference[] {
     code.replaceAll(/[^\n]/g, " "),
   );
   const matched = [...masked.matchAll(LINK_DESTINATION)].map(
-    ({ 1: inBrackets, 2: bare, indices }) => ({
+    ({ 0: match, 1: inBrackets, 2: bare, indices }) => ({
       index: (indices?.[1] ?? indices?.[2])?.[0] ?? 0,
       written: inBrackets ?? bare ?? "",
+      isDefinition: !match.startsWith("]("),
     }),
   );
   const parsed = locatedLinkTargets(source).map(({ target, index }) => ({
     index,
     written: target,
   }));
-  // The parser's reading of a destination wins over the pattern's. Where
-  // the parser can't place one, the pattern's match of it gives its line.
+  // The parser's reading of a destination wins over the pattern's. The
+  // pattern adds a top-level definition no link uses, and the line of a
+  // destination the parser reads but can't place. Any other match is no
+  // link, such as an example in a code block a quote holds.
   const placed = parsed.filter(({ index }) => index !== undefined);
   const placedIndexes = new Set(placed.map(({ index }) => index));
-  const fromPattern = matched.filter(({ index }) => !placedIndexes.has(index));
+  const unplacedTargets = new Set(
+    parsed
+      .filter(({ index }) => index === undefined)
+      .map(({ written }) => written),
+  );
+  const fromPattern = matched.filter(
+    ({ index, written, isDefinition }) =>
+      !placedIndexes.has(index) &&
+      (isDefinition || unplacedTargets.has(written)),
+  );
   const unplaced = parsed.filter(
     ({ index, written }) =>
       index === undefined &&

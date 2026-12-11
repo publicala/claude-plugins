@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { rm, symlink } from "node:fs/promises";
+import { mkdir, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { Annotation } from "./workflow-command";
@@ -729,8 +729,8 @@ const authoredManifest = (name: string): string =>
     2,
   );
 
-const inBundleCache = (cache: string): string =>
-  `is in ${cache}, the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.`;
+const BUNDLE_CACHE_FIX =
+  "the folder Claude Code unpacks the plugin's MCP bundles into, so it may overwrite the file or write through a link. Move the file to another folder.";
 
 describe("validatePlugins", () => {
   test("passes on this repository", async () => {
@@ -745,7 +745,7 @@ describe("validatePlugins", () => {
     expect(await problemsIn({})).toEqual([]);
   });
 
-  test("names each file a plugin keeps in its bundle cache, under any case", async () => {
+  test("names each file a plugin keeps as or in its bundle cache, under any case", async () => {
     const root = await tempRepo({
       "plugins/demo/.mcpb-cache/hooks.json": "{}\n",
       "plugins/demo/.MCPB-Cache./x.json": "{}\n",
@@ -759,19 +759,25 @@ describe("validatePlugins", () => {
         "../README.md",
         join(root, "plugins/demo/.mcpb-cache/readme.md"),
       );
+      await mkdir(join(root, "plugins/other"));
+      await symlink("../demo/hooks", join(root, "plugins/other/.mcpb-cache"));
 
       expect(validateBundleCaches(repoFiles(root))).toEqual([
         {
           file: "plugins/demo/.MCPB-Cache./x.json",
-          message: inBundleCache(".MCPB-Cache."),
+          message: `is in .MCPB-Cache., ${BUNDLE_CACHE_FIX}`,
         },
         {
           file: "plugins/demo/.mcpb-cache/hooks.json",
-          message: inBundleCache(".mcpb-cache"),
+          message: `is in .mcpb-cache, ${BUNDLE_CACHE_FIX}`,
         },
         {
           file: "plugins/demo/.mcpb-cache/readme.md",
-          message: inBundleCache(".mcpb-cache"),
+          message: `is in .mcpb-cache, ${BUNDLE_CACHE_FIX}`,
+        },
+        {
+          file: "plugins/other/.mcpb-cache",
+          message: `is .mcpb-cache, ${BUNDLE_CACHE_FIX}`,
         },
       ]);
     } finally {
