@@ -15,35 +15,47 @@ import { tempRepo } from "./temp-repo";
 const NOT_IN_CLONE =
   "which resolves in this checkout but not in a marketplace clone: the link, or one on its way, is absolute or reaches a file git does not carry. Install would have no file to copy in its place. Link to a committed file with a relative path.";
 const ANCESTOR =
-  "a directory that holds plugins/demo, and install leaves such a link out. Link to the files the plugin needs.";
+  "a directory that holds the link, and install leaves such a link out of plugins/demo. Link to the files the plugin needs.";
 const BREAKS =
   "and install copies the link as it is into plugins/demo, where it leads to no file inside the plugin. Point it at a committed file next to it or below it.";
 
-// A plugin with each kind of link install meets, and a shared directory
-// whose own links install copies as they are.
-async function linkedRepo(outside: string): Promise<string> {
+/**
+ * A plugin with each kind of link install meets in a checkout and a clone
+ * alike, and a shared directory whose own links install copies by the
+ * same rules.
+ */
+async function sharingRepo(): Promise<string> {
   const root = realpathSync(
     await tempRepo({
-      ".gitignore": "ignored\nalias.md\n",
-      ".claude-plugin/marketplace.json": "{}\n",
+      ".claude-plugin/marketplace.json": JSON.stringify({
+        name: "acme-books",
+        owner: { name: "Acme Books" },
+        plugins: [
+          { name: "demo", source: "./plugins/demo", description: "Prunes." },
+        ],
+      }),
+      "plugins/demo/.claude-plugin/plugin.json": JSON.stringify({
+        name: "demo",
+        description: "Prunes.",
+        author: { name: "Acme Books" },
+      }),
       "shared/notes.md": "# Notes\n",
       "shared/hooks/hooks.json": "{}\n",
-      "shared/hooks/ignored/local.json": "{}\n",
-      "ignored/secret.md": "# Secret\n",
+      "other/o.md": "# Other\n",
       "plugins/demo/README.md": "# Demo\n",
     }),
   );
   const link = (target: string, path: string) =>
     symlink(target, join(root, path));
 
-  await writeFile(join(outside, "x.md"), "# X\n");
   await mkdir(join(root, "plugins/demo/references"));
   await mkdir(join(root, "shared/hooks/inner"));
-  await link("../gone.json", ".claude-plugin/missing.json");
-  await link("shared/notes.md", "alias.md");
   await link("gone.md", "shared/hooks/broken.md");
   await link("../notes.md", "shared/hooks/out.md");
   await link("..", "shared/hooks/inner/back");
+  await link("..", "shared/hooks/up2");
+  await link("../../other", "shared/hooks/other");
+  await link("../shared/hooks", "other/back-to-hooks");
   await link("../../../shared/notes.md", "plugins/demo/references/notes.md");
   await link("../../shared/hooks", "plugins/demo/hooks");
   await link(".", "plugins/demo/loop");
@@ -51,6 +63,24 @@ async function linkedRepo(outside: string): Promise<string> {
   await link("../..", "plugins/demo/up");
   await link("..", "plugins/demo/parent");
   await link("../../shared/gone.md", "plugins/demo/gone.md");
+
+  return root;
+}
+
+// Adds the links that resolve in the checkout but not in a clone.
+async function linkedRepo(outside: string): Promise<string> {
+  const root = await sharingRepo();
+  const link = (target: string, path: string) =>
+    symlink(target, join(root, path));
+
+  await writeFile(join(root, ".gitignore"), "ignored\nalias.md\n");
+  await mkdir(join(root, "ignored"));
+  await writeFile(join(root, "ignored/secret.md"), "# Secret\n");
+  await mkdir(join(root, "shared/hooks/ignored"));
+  await writeFile(join(root, "shared/hooks/ignored/local.json"), "{}\n");
+  await writeFile(join(outside, "x.md"), "# X\n");
+  await link("../gone.json", ".claude-plugin/missing.json");
+  await link("shared/notes.md", "alias.md");
   await link("../../ignored/secret.md", "plugins/demo/secret.md");
   await link("../../alias.md", "plugins/demo/via-alias.md");
   await link(join(root, "shared/notes.md"), "plugins/demo/absolute.md");
@@ -92,6 +122,11 @@ function tree(directory: string, prefix = ""): Record<string, string> {
   );
 }
 
+// The plugin as stageInstall copies it.
+function stagedPlugin(root: string, work: string): Record<string, string> {
+  return tree(join(stageInstall(root, work).installed, "plugins/demo"));
+}
+
 describe("validateLinkTargets", () => {
   test("names each plugin symlink that fails once install copies the plugin from a clone", async () => {
     await withLinkedRepo(async (root, outside) => {
@@ -123,12 +158,26 @@ describe("validateLinkTargets", () => {
           file: "shared/hooks/broken.md",
           message: `links to gone.md, ${BREAKS}`,
         },
-        {
-          file: "shared/hooks/out.md",
-          message: `links to ../notes.md, ${BREAKS}`,
-        },
+        { file: "shared/hooks/up2", message: `links to .., ${ANCESTOR}` },
       ]);
     });
+  });
+
+  test("names a link in a directory two plugin links share once", async () => {
+    const root = await tempRepo({ "plugins/demo/README.md": "# Demo\n" });
+
+    try {
+      await mkdir(join(root, "shared"));
+      await symlink("gone.md", join(root, "shared/broken.md"));
+      await symlink("../../shared", join(root, "plugins/demo/one"));
+      await symlink("../../shared", join(root, "plugins/demo/two"));
+
+      expect(await validateLinkTargets(root)).toEqual([
+        { file: "shared/broken.md", message: `links to gone.md, ${BREAKS}` },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -139,24 +188,36 @@ describe("stageInstall", () => {
 
       try {
         const { plugins, installed, readable } = stageInstall(root, work);
+        const plugin = {
+          ".claude-plugin/plugin.json": readFileSync(
+            join(root, "plugins/demo/.claude-plugin/plugin.json"),
+            "utf8",
+          ),
+          "README.md": "# Demo\n",
+          "hooks/hooks.json": "{}\n",
+          "hooks/other/o.md": "# Other\n",
+          "hooks/out.md": "# Notes\n",
+          "references/notes.md": "# Notes\n",
+        };
 
         expect(plugins).toEqual(["demo"]);
-        expect(tree(installed)).toEqual({
-          "plugins/demo/README.md": "# Demo\n",
-          "plugins/demo/guide.md": "-> README.md",
-          "plugins/demo/hooks/broken.md": "-> gone.md",
-          "plugins/demo/hooks/hooks.json": "{}\n",
-          "plugins/demo/hooks/inner/back": "-> ..",
-          "plugins/demo/hooks/out.md": "-> ../notes.md",
-          "plugins/demo/loop": "-> .",
-          "plugins/demo/references/notes.md": "# Notes\n",
+        expect(tree(join(installed, "plugins/demo"))).toEqual({
+          ...plugin,
+          "guide.md": "-> README.md",
+          "hooks/broken.md": "-> gone.md",
+          "hooks/inner/back": "-> ..",
+          loop: "-> .",
         });
         expect(tree(readable)).toEqual({
-          ".claude-plugin/marketplace.json": "{}\n",
-          "plugins/demo/README.md": "# Demo\n",
-          "plugins/demo/guide.md": "# Demo\n",
-          "plugins/demo/hooks/hooks.json": "{}\n",
-          "plugins/demo/references/notes.md": "# Notes\n",
+          ".claude-plugin/marketplace.json": readFileSync(
+            join(root, ".claude-plugin/marketplace.json"),
+            "utf8",
+          ),
+          ...Object.fromEntries(
+            Object.entries({ ...plugin, "guide.md": "# Demo\n" }).map(
+              ([path, text]) => [`plugins/demo/${path}`, text],
+            ),
+          ),
         });
       } finally {
         await rm(work, { recursive: true, force: true });
@@ -190,3 +251,56 @@ describe("writeClone", () => {
     }
   });
 });
+
+// The real installer pins the copy rules. CI installs a pinned release
+// (.github/scripts/install-claude-code.sh), so the test fails there
+// without one, and runs wherever else claude is on PATH.
+const realClaude = Bun.which("claude");
+const requiresRealClaude = process.env["CI"] === "true";
+
+describe.skipIf(realClaude === null && !requiresRealClaude)(
+  "with the claude CLI",
+  () => {
+    test("copies a plugin as claude plugin install does", async () => {
+      if (realClaude === null) {
+        throw new Error(
+          "CI runs this test with the claude CLI that ci.yml installs, and PATH holds none.",
+        );
+      }
+
+      const root = await sharingRepo();
+      const home = realpathSync(await mkdtemp(join(tmpdir(), "home-")));
+      const claude = (...args: string[]): void => {
+        const run = Bun.spawnSync([realClaude, "plugin", ...args], {
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            HOME: home,
+            CLAUDE_CONFIG_DIR: join(home, "profile"),
+          },
+          stdin: "ignore",
+        });
+
+        if (!run.success) {
+          throw new Error(
+            `claude plugin ${args.join(" ")} failed: ${run.stderr.toString()}${run.stdout.toString()}`,
+          );
+        }
+      };
+
+      try {
+        claude("marketplace", "add", root);
+        claude("install", "demo@acme-books");
+
+        const cache = join(home, "profile/plugins/cache/acme-books/demo");
+        const [version] = readdirSync(cache);
+
+        expect(stagedPlugin(root, join(home, "work"))).toEqual(
+          tree(join(cache, version ?? "")),
+        );
+      } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(home, { recursive: true, force: true });
+      }
+    }, 60_000);
+  },
+);

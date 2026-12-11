@@ -3,7 +3,6 @@
 // can follow it and the copy keeps it working.
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -15,7 +14,7 @@ import {
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { pluginNames } from "./plugin-manifests";
 import { leavesDirectory } from "./plugin-paths";
@@ -27,8 +26,8 @@ interface LinkProblem {
   file: string;
   plugin: string;
   // unfollowed: a clone can't follow it. ancestor: it names a directory
-  // that holds the plugin. breaks: the copy keeps it, and there it leads
-  // out of the plugin.
+  // that holds it. breaks: the copy keeps it, and there it leads out of
+  // the plugin.
   kind: "unfollowed" | "ancestor" | "breaks";
 }
 
@@ -88,46 +87,38 @@ function realPathWithin(directory: string, path: string): string | undefined {
 }
 
 /**
- * Copies a plugin from a clone as install copies it: a link to a path in
- * the plugin stays a link, a link to a directory that holds the plugin
- * is left out, and any other link is replaced by a copy of its target,
- * whose own links stay as they are.
+ * Copies a plugin from a clone as install copies it. A link that points
+ * inside the directory being copied stays a link. Any other link is
+ * replaced by a copy of its target, which is copied by the same rules,
+ * unless the target is missing, holds the link, or holds a directory the
+ * copy is already inside: install leaves those out.
  */
 function copyAsInstalled(
   clone: string,
   plugin: string,
   destination: string,
 ): LinkProblem[] {
-  const pluginRoot = join(clone, plugin);
   const problems: LinkProblem[] = [];
-  // Each link in the copy, with its path in the repository.
+  // Each link the copy keeps, with its path in the repository.
   const links = new Map<string, string>();
 
-  const copyAsItIs = (source: string, copy: string): void => {
-    const stats = lstatSync(source);
-
-    if (stats.isSymbolicLink()) {
-      symlinkSync(readlinkSync(source), copy);
-      links.set(copy, relative(clone, source));
-
-      return;
-    }
-
-    if (!stats.isDirectory()) {
-      copyFileSync(source, copy);
-
-      return;
-    }
-
-    mkdirSync(copy, { recursive: true });
-
-    for (const entry of readdirSync(source)) {
-      copyAsItIs(join(source, entry), join(copy, entry));
-    }
-  };
-
-  const copyLink = (source: string, copy: string): void => {
+  const copyLink = (
+    root: string,
+    source: string,
+    copy: string,
+    followed: string[],
+  ): void => {
     const file = relative(clone, source);
+    const directory = dirname(source);
+    const target = resolve(directory, readlinkSync(source));
+
+    if (isWithin(root, target)) {
+      symlinkSync(relative(directory, target) || ".", copy);
+      links.set(copy, file);
+
+      return;
+    }
+
     const real = realPathWithin(clone, source);
 
     if (real === undefined) {
@@ -136,23 +127,30 @@ function copyAsInstalled(
       return;
     }
 
-    if (isWithin(pluginRoot, real)) {
-      symlinkSync(readlinkSync(source), copy);
-      links.set(copy, file);
-
-      return;
-    }
-
-    if (isWithin(real, pluginRoot)) {
+    if (isWithin(real, directory)) {
       problems.push({ file, plugin, kind: "ancestor" });
 
       return;
     }
 
-    copyAsItIs(real, copy);
+    // A directory the copy is following holds this link already.
+    if (followed.some((inside) => isWithin(real, inside))) {
+      return;
+    }
+
+    if (statSync(real).isDirectory()) {
+      copyTree(real, real, copy, [...followed, real]);
+    } else {
+      copyFileSync(real, copy);
+    }
   };
 
-  const copyTree = (source: string, copy: string): void => {
+  const copyTree = (
+    root: string,
+    source: string,
+    copy: string,
+    followed: string[],
+  ): void => {
     mkdirSync(copy, { recursive: true });
 
     for (const entry of readdirSync(source, { withFileTypes: true })) {
@@ -160,16 +158,18 @@ function copyAsInstalled(
       const to = join(copy, entry.name);
 
       if (entry.isSymbolicLink()) {
-        copyLink(from, to);
+        copyLink(root, from, to, followed);
       } else if (entry.isDirectory()) {
-        copyTree(from, to);
+        copyTree(root, from, to, followed);
       } else {
         copyFileSync(from, to);
       }
     }
   };
 
-  copyTree(pluginRoot, destination);
+  const pluginRoot = join(clone, plugin);
+
+  copyTree(pluginRoot, pluginRoot, destination, []);
 
   return [
     ...problems,
@@ -229,14 +229,8 @@ export function stageInstall(root: string, work: string): StagedInstall {
   for (const path of paths.filter((listed) =>
     listed.startsWith(".claude-plugin/"),
   )) {
-    const real = realPathWithin(clone, join(clone, path));
-
-    if (real !== undefined) {
-      cpSync(real, join(readable, path), {
-        recursive: true,
-        dereference: true,
-      });
-    }
+    mkdirSync(dirname(join(readable, path)), { recursive: true });
+    copyAsRead(clone, join(clone, path), join(readable, path));
   }
 
   const problems = plugins.flatMap((name) => {
@@ -256,7 +250,7 @@ function linkMessage(root: string, { file, plugin, kind }: LinkProblem) {
   const link = `links to ${readlinkSync(join(root, file))}`;
 
   if (kind === "ancestor") {
-    return `${link}, a directory that holds ${plugin}, and install leaves such a link out. Link to the files the plugin needs.`;
+    return `${link}, a directory that holds the link, and install leaves such a link out of ${plugin}. Link to the files the plugin needs.`;
   }
 
   if (kind === "breaks") {
@@ -278,12 +272,18 @@ export async function validateLinkTargets(root: string): Promise<Annotation[]> {
   );
 
   try {
-    return stageInstall(root, work)
-      .problems.map((problem) => ({
-        file: problem.file,
-        message: linkMessage(root, problem),
-      }))
-      .toSorted((a, b) => a.file.localeCompare(b.file));
+    // A shared directory two links copy reports its links once.
+    const problems = new Map(
+      stageInstall(root, work).problems.map((problem) => {
+        const message = linkMessage(root, problem);
+
+        return [`${problem.file}\n${message}`, { file: problem.file, message }];
+      }),
+    );
+
+    return [...problems.values()].toSorted((a, b) =>
+      a.file.localeCompare(b.file),
+    );
   } finally {
     await rm(work, { recursive: true, force: true });
   }

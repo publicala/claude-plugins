@@ -55,16 +55,25 @@ export function repoPaths(root: string, ...pathspecs: string[]): string[] {
   }
 
   return [...new Set(listed.stdout.toString().split("\0"))]
-    .filter((path) => path !== "" && isOnDisk(join(root, path)))
+    .filter((path) => path !== "" && isOnDisk(root, path))
     .toSorted();
 }
 
 // A tracked path under a directory since replaced by a file throws ENOTDIR.
-function isOnDisk(path: string): boolean {
-  try {
-    lstatSync(path);
+// One under a directory since replaced by a symlink reads through the
+// link, and git commits no path beyond a symlink.
+function isOnDisk(root: string, path: string): boolean {
+  const segments = path.split("/");
+  const parents = segments
+    .slice(1)
+    .map((_, depth) => segments.slice(0, depth + 1).join("/"));
 
-    return true;
+  try {
+    lstatSync(join(root, path));
+
+    return parents.every(
+      (parent) => !lstatSync(join(root, parent)).isSymbolicLink(),
+    );
   } catch {
     return false;
   }
