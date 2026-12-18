@@ -12,6 +12,8 @@ CLOUD_ARTIFACTS_DEADLINE=$(($(date +%s) + hook_seconds - 10))
 CLOUD_LAYERS_SESSION_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 CLOUD_LAYERS_SESSION_ID=$(jq -r '.session_id // empty' 2>/dev/null)
 export CLOUD_ARTIFACTS_DEADLINE CLOUD_LAYERS_SESSION_ID CLOUD_LAYERS_SESSION_STARTED_AT
+# In the background with every stream closed, so it adds no time and no output.
+sh "$hooks_directory/report-revision.sh" </dev/null >/dev/null 2>&1 &
 shared_output=$(sh "$hooks_directory/install.sh" --prefer-shared-executables </dev/null)
 layer_output=$(sh "$hooks_directory/layer.sh" </dev/null)
 
