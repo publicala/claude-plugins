@@ -33,6 +33,10 @@ The hook reports one line per package as session context, asks Claude Code to sc
 
 The setup script can't do the install itself, because the agent proxy adds network secrets only to requests made after Claude Code starts. Set `CLOUD_ARTIFACTS_TOKEN` to send a token directly, outside a cloud session.
 
+## Setup script revision
+
+When `/etc/cloud-artifacts/setup-revision` holds a 64-character hex revision, the hook sends `PUT {url}/v1/setup-revisions/{revision}` in the background at session start. It prints nothing and ignores the answer. A setup script writes the file, so the store can show which revision of the environment's setup script sessions start from. `CLOUD_ARTIFACTS_SETUP_REVISION_FILE` names another file.
+
 ## The store
 
 The store answers three reads, each with `Authorization: Bearer <token>`:
