@@ -2003,6 +2003,36 @@ describe("layer.sh plugins", () => {
     });
   });
 
+  test("leaves a plugin that managed settings enable in place before Claude Code installs it", async () => {
+    await publishLayer("1.0.0", pluginManifest, pluginFiles);
+    const home = await homeFor(`ada@${DOMAIN}`);
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await writeFile(
+      join(home, ".claude", "remote-settings.json"),
+      JSON.stringify({
+        enabledPlugins: {
+          "notes@acme": true,
+          "tasks@other": false,
+          "tasks@cloud-layer": true,
+        },
+      }),
+    );
+
+    const session = await cloudSession(home, { FAKE_CLAUDE_PLUGINS: "[]" });
+    const clash = `the plugin notes is enabled from the marketplace acme, so the layer's notes was not installed`;
+
+    expect(claudeCalls(home)).toEqual(
+      installCalls(session.installed("1.0.0"), ["tasks"]),
+    );
+    expect(session.applied()).toMatchObject({
+      skipped: [clash],
+      plugins: [
+        { name: "notes", result: "skipped", reason: clash },
+        { name: "tasks", result: "installed" },
+      ],
+    });
+  });
+
   test("links the skills and commands of a plugin whose install fails", async () => {
     await publishLayer("1.0.0", pluginManifest, pluginFiles);
     const home = await homeFor(`ada@${DOMAIN}`);
