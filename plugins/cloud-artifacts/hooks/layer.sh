@@ -30,6 +30,7 @@ store_url="${CLOUD_ARTIFACTS_URL%/}"
 layers_root="${CLOUD_LAYERS_HOME:-$HOME/.local/share/cloud-layers}"
 layers_root=${layers_root%/}
 config_directory="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+managed_settings_file="${CLOUD_LAYERS_MANAGED_SETTINGS:-/etc/claude-code/managed-settings.json}"
 skills_directory="$config_directory/skills"
 commands_directory="$config_directory/commands"
 bin_directory="$HOME/.local/bin"
@@ -403,6 +404,8 @@ run_claude_json() {
 
 # Lists the IDs of plugins enabled from another marketplace. Claude Code
 # keeps the hooks of one plugin per name, so the layer leaves such a name be.
+# Claude Code installs the plugins that managed settings enable after this
+# hook runs, so their enabledPlugins count before the install lists them.
 list_plugins_enabled_elsewhere() {
   : >"$work/installed-plugins.json"
   run_claude "$work/installed-plugins.json" plugin list --json &&
@@ -410,7 +413,15 @@ list_plugins_enabled_elsewhere() {
       if type == "array" then .[] else error("expected a list of plugins") end
       | objects | select(.enabled == true or .projectEnabled == true)
       | .id | strings | select(endswith("@" + $marketplace) | not)
-    ' "$work/installed-plugins.json" >"$work/enabled-elsewhere" 2>>"$command_log"
+    ' "$work/installed-plugins.json" >"$work/enabled-elsewhere" 2>>"$command_log" || return 1
+
+  for managed_settings in "$config_directory/remote-settings.json" "$managed_settings_file"; do
+    [ -r "$managed_settings" ] || continue
+    jq -r --arg marketplace "$marketplace_name" '
+      .enabledPlugins | objects | to_entries[] | select(.value == true)
+      | .key | select(endswith("@" + $marketplace) | not)
+    ' "$managed_settings" >>"$work/enabled-elsewhere" 2>>"$command_log" || true
+  done
 }
 
 # Records one plugin's outcome for applied.json. A reason is the line the run
